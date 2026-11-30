@@ -684,6 +684,13 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
         ))
         links.extend(source_links(editions))
         links.extend(related_links(self.author_name, self.author_key, self.subject, language))
+        if editions and self.key and self.key.startswith("/works/"):
+            links.append(Link(
+                rel=REL_EDITIONS,
+                href=work_editions_href(self.work_olid(), language, media_type),
+                type="application/opds+json",
+                title="All editions",
+            ))
         return Publication(
             metadata=self.work_metadata(editions, language),
             links=links,
@@ -1675,6 +1682,232 @@ def list_editions(
         editions = listed.get(record.work_olid())
         if editions:
             record.listed_editions = editions
+
+
+# ---------------------------------------------------------------------------
+# A work's editions as a feed
+# ---------------------------------------------------------------------------
+#
+# A work lists a few editions, the best under each language and access tier
+# (``editions_of_works``), and links all of them as a feed of their own
+# (``REL_EDITIONS``). Open Library's ``/search/editions.json`` answers every
+# edition of a work in one call, so the feed costs one call to it and one to
+# ``/availability/v2`` for the loans' states, however many there are.
+#
+# That search answers edition fields alone: no ``providers``, no
+# ``availability`` and no ``opds_acquisitions``. The offers are read off
+# ``ebook_access``, ``ia`` and ``ebook_provider``, and a sale has no price.
+
+# The providers in ``ebook_provider`` that sell their printing: anything else
+# is free (the Archive lends or gives what it holds).
+_SELLERS = frozenset({"betterworldbooks", "bwb", "better_world_books"})
+
+_WORK_EDITIONS_FIELDS = (
+    "key", "title", "subtitle", "cover_i", "cover_width", "cover_height",
+    "ebook_access", "language", "ia", "ebook_provider", "publish_year",
+    "author_name", "author_key", "id_librivox",
+)
+
+# Open Library's most editions a call answers; no work has more listed.
+_WORK_EDITIONS_MAX = 1000
+
+# How many identifiers one availability call asks for.
+_AVAILABILITY_BATCH = 200
+
+
+def work_editions_href(
+    work_olid: str,
+    language: Optional[str] = None,
+    media_type: Optional[str] = None,
+) -> str:
+    """``…/opds/works/OL…W/editions``, with ``language`` and ``media_type``
+    echoed as the work's own self link echoes them."""
+    opds_base = OpenLibraryDataProvider.OPDS_BASE_URL or f"{OpenLibraryDataProvider.BASE_URL}/opds"
+    params = [f"language={language}"] if language else []
+    if lists_recordings(media_type):
+        params.append("media_type=audiobook")
+    href = f"{opds_base}/works/{work_olid}/editions"
+    return f"{href}?{'&'.join(params)}" if params else href
+
+
+def _work_editions_query(
+    work_olid: str,
+    language: Optional[str],
+    access: Optional[str],
+    media_type: Optional[str],
+) -> str:
+    """The ``/search/editions.json`` query for the editions of a work a
+    reader can have: in the reader's languages, free or lent (print-disabled
+    printings too under ``access=print_disabled``), and only recordings for
+    ``audiobook`` alone."""
+    parts = [f"work_key:{work_olid}"]
+    if clause := _language_solr_clause(language):
+        parts.append(clause)
+    floor = "printdisabled" if access == "print_disabled" else "borrowable"
+    parts.append(f"ebook_access:[{floor} TO *]")
+    if lists_recordings(media_type):
+        parts.append("id_librivox:*")
+    return " AND ".join(parts)
+
+
+def _loan_states(identifiers: list[str]) -> dict[str, str]:
+    """Open Library's ``availability.status`` of each Archive item, by
+    identifier. A call that fails is logged and its items are left out: their
+    loans are listed with an unknown state, after the ones that can be taken."""
+    states: dict[str, str] = {}
+    for start in range(0, len(identifiers), _AVAILABILITY_BATCH):
+        batch = identifiers[start:start + _AVAILABILITY_BATCH]
+        try:
+            r = _get_http_client().post(
+                f"{OpenLibraryDataProvider.BASE_URL}/availability/v2",
+                params={"type": "identifier"},
+                json={"ids": batch},
+                headers={"User-Agent": _user_agent()},
+            )
+            r.raise_for_status()
+            answer = r.json()
+        except Exception:
+            _logger.warning("the loan states of %d items failed; their loans are listed as unknown", len(batch), exc_info=True)
+            continue
+        for identifier, entry in (answer or {}).items():
+            status = entry.get("status") if isinstance(entry, dict) else None
+            if isinstance(status, str):
+                states[identifier] = status
+    return states
+
+
+def _listed_offers(edition: OpenLibraryDataRecord.EditionDoc, providers: list[str]) -> list[EditionOffer]:
+    """The offers of an edition as ``/search/editions.json`` tells them: the
+    Archive's loan or free copy where it holds one, a sale for each seller,
+    and a free copy from another provider where the Archive holds none."""
+    offers: list[EditionOffer] = []
+    if edition.ia and edition.ebook_access in ("public", "borrowable", "printdisabled"):
+        if edition.ebook_access == "public":
+            offers.append(EditionOffer(REL_OPEN_ACCESS, "ia", None, None))
+        else:
+            offers.append(EditionOffer(REL_BORROW, "ia", None, _availability_state(edition)))
+    elif edition.ebook_access == "public":
+        free = next((p for p in providers if p != "ia" and p not in _SELLERS and p != "librivox"), None)
+        if free:
+            offers.append(EditionOffer(REL_OPEN_ACCESS, free, None, None))
+    for provider in providers:
+        if provider in _SELLERS:
+            offers.append(EditionOffer(REL_BUY, provider, None, None))
+    return offers
+
+
+def _listed_rank(offers: list[EditionOffer]) -> int:
+    """Where an edition of the feed sorts, by its best offer: free, then a
+    loan that can be taken now, then for sale, then a loan whose state is
+    unknown, then one that is checked out."""
+    def rank(offer: EditionOffer) -> int:
+        if offer.rel == REL_OPEN_ACCESS:
+            return 0
+        if offer.rel == REL_BUY:
+            return 2
+        return {"available": 1, None: 3, "unavailable": 4}[offer.availability]
+    return min(rank(o) for o in offers)
+
+
+def _listed_publication(
+    work_olid: str,
+    doc: dict,
+    edition: OpenLibraryDataRecord.EditionDoc,
+    offers: list[EditionOffer],
+    language: Optional[str],
+    media_type: Optional[str],
+) -> Publication:
+    """One edition of the feed: the work leading with it, as a card in any
+    feed is. Its self link names the edition, so it opens the work's page on
+    that printing, and its alternates are the edition's offers."""
+    record = OpenLibraryDataRecord(
+        key=f"/works/{work_olid}",
+        title=edition.title,
+        author_name=doc.get("author_name"),
+        author_key=doc.get("author_key"),
+    )
+    record.request_language = language
+    record.request_media_type = media_type
+    links: list[Link] = [
+        Link(rel="self", href=record.work_self_href(language, edition_olid(edition), media_type), type=PUBLICATION_TYPE),
+        Link(rel="alternate", href=f"{OpenLibraryDataProvider.BASE_URL}{edition.key}", type="text/html"),
+    ]
+    # As a work's alternates: two offers that would point at one document
+    # here get distinct addresses (``edition_alternate_links``).
+    hrefs: set[str] = set()
+    for offer in sorted(offers, key=lambda o: offer_rank(o.rel, o.availability, o.price)):
+        href = edition_target(edition, offer)
+        if href in hrefs:
+            href = f"{href}?{urlencode({'provider': offer.provider_name})}"
+        link = edition_alternate_link(edition, record.author_name, offer, href)
+        if link is not None:
+            hrefs.add(href)
+            links.append(link)
+    return Publication(
+        metadata=record.work_metadata([edition], language),
+        links=links,
+        images=record._work_images([edition]),
+    )
+
+
+def work_editions(
+    work_olid: str,
+    language: Optional[str] = None,
+    access: Optional[str] = None,
+    media_type: Optional[str] = None,
+) -> list[Publication]:
+    """Every edition of a work a reader of *language* can have, as the
+    publications of a feed, best first: free, then a loan that can be taken
+    now, then for sale, then a loan that is checked out. Within each, the
+    reader's preferred language first, then Open Library's order. Empty when
+    the work has none (or there is no such work).
+
+    A failed editions search raises; a failed availability call lists the
+    loans with an unknown state."""
+    language = canonical_language(language)
+    media_type = canonical_media_type(media_type)
+    r = _get(
+        f"{OpenLibraryDataProvider.BASE_URL}/search/editions.json",
+        params={
+            "q": _work_editions_query(work_olid, language, access, media_type),
+            "limit": _WORK_EDITIONS_MAX,
+            "fields": ",".join(_WORK_EDITIONS_FIELDS),
+        },
+    )
+    docs = [d for d in r.json().get("docs", []) if isinstance(d, dict) and d.get("key")]
+    lent = [d["ia"][0] for d in docs if d.get("ia") and d.get("ebook_access") != "public"]
+    states = _loan_states(list(dict.fromkeys(lent))) if lent else {}
+
+    marcs = [m for code in parse_languages(language) if (m := iso_639_1_to_marc(code))]
+
+    def preference(edition: OpenLibraryDataRecord.EditionDoc) -> int:
+        found = [marcs.index(m) for m in edition.language or [] if m in marcs]
+        return min(found) if found else len(marcs)
+
+    listed: list[tuple[tuple[int, int], Publication]] = []
+    for doc in docs:
+        status = states.get(doc["ia"][0]) if doc.get("ia") else None
+        edition = OpenLibraryDataRecord.EditionDoc.model_validate({
+            **{k: v for k, v in doc.items() if k in (
+                "key", "title", "subtitle", "cover_i", "cover_width", "cover_height",
+                "ebook_access", "language", "ia", "publish_year",
+            )},
+            **({"availability": {"status": status}} if status in _AVAILABILITY_STATUSES else {}),
+            # A recording says so as Open Library's providers do, so that the
+            # edition is typed an audiobook.
+            **({"providers": [{"provider_name": "librivox", "format": "audio"}]} if doc.get("id_librivox") else {}),
+        })
+        providers = [p for p in doc.get("ebook_provider") or [] if isinstance(p, str)]
+        offers = _listed_offers(edition, providers)
+        if not offers:
+            continue
+        publication = _listed_publication(work_olid, doc, edition, offers, language, media_type)
+        listed.append(((_listed_rank(offers), preference(edition)), publication))
+    listed.sort(key=lambda pair: pair[0])
+    return [publication for _, publication in listed]
+
+
+_AVAILABILITY_STATUSES = frozenset({"borrow_available", "borrow_unavailable", "open", "private", "error"})
 
 
 class _HTMLStripper(_HTMLParser):
@@ -2715,6 +2948,9 @@ REL_READING_INTEREST: str = "https://openlibrary.org/opds/rel/reading-interest"
 # category's All, beside its subcategories. A client may draw the others as
 # choices with none chosen, and lead here when the chosen one is unchosen.
 REL_ALL: str = "https://openlibrary.org/opds/rel/all"
+# A work's link to every edition of it a reader can have, as a feed of its
+# own (``work_editions``): the work lists only the best few.
+REL_EDITIONS: str = "https://openlibrary.org/opds/rel/editions"
 
 
 def _set_facet_rel(link: dict, rel: str, active: bool) -> None:
@@ -3872,6 +4108,18 @@ class OpenLibraryDataProvider(DataProvider):
         return record.to_work_publication(
             editions, canonical_language(language), pinned=lead is not None, media_type=media_type,
         )
+
+    @staticmethod
+    def work_editions(
+        work_olid: str,
+        language: Optional[str] = None,
+        access: Optional[str] = None,
+        media_type: Optional[str] = None,
+    ) -> list[Publication]:
+        """Every edition of the work a reader can have, best first: the
+        publications of the feed a work links as ``REL_EDITIONS``
+        (``work_editions``)."""
+        return work_editions(work_olid, language, access, media_type)
 
     @staticmethod
     def search(

@@ -887,3 +887,117 @@ class TestPreferredProvider:
         assert listing.call_args.args[4] == "standard_ebooks"
         assert response.records[0].request_provider == "standard_ebooks"
         assert response.params["prefer_provider"] == "standard_ebooks"
+
+
+class TestWorkEditionsFeed:
+    """``work_editions``: every edition of a work a reader can have, from one
+    ``/search/editions.json`` call and one availability call."""
+
+    @staticmethod
+    def _doc(olid, access="borrowable", ia=None, language=("eng",), providers=("ia",), **extra):
+        return {
+            "key": f"/books/{olid}", "title": f"Edition {olid}", "ebook_access": access,
+            "language": list(language), "ebook_provider": list(providers),
+            **({"ia": [ia]} if ia else {}),
+            "author_name": ["Jane Austen"], "author_key": ["OL21594A"], **extra,
+        }
+
+    def _run(self, docs, states=None, language="en,fr", **kwargs):
+        search = type("R", (), {"json": lambda self: {"docs": docs}})()
+        availability = type("R", (), {
+            "json": lambda self: {k: {"status": v} for k, v in (states or {}).items()},
+            "raise_for_status": lambda self: None,
+        })()
+        with patch.object(openlibrary, "_get", return_value=search) as get, \
+             patch.object(openlibrary, "_get_http_client") as client:
+            client.return_value.post.return_value = availability
+            listed = openlibrary.work_editions("OL66554W", language, **kwargs)
+        return listed, get, client.return_value.post
+
+    @staticmethod
+    def _keys(listed):
+        return [next(l.href for l in p.links if l.rel == "self").split("edition=")[1] for p in listed]
+
+    def test_asks_for_the_work_in_the_reader_languages_free_or_lent(self):
+        _, get, _ = self._run([])
+        q = get.call_args.kwargs["params"]["q"]
+        assert get.call_args.args[0].endswith("/search/editions.json")
+        assert q == "work_key:OL66554W AND language:(eng OR fre) AND ebook_access:[borrowable TO *]"
+
+    def test_print_disabled_and_audiobooks_widen_and_narrow_the_query(self):
+        _, get, _ = self._run([], language=None, access="print_disabled", media_type="audiobook")
+        assert get.call_args.kwargs["params"]["q"] == (
+            "work_key:OL66554W AND ebook_access:[printdisabled TO *] AND id_librivox:*"
+        )
+
+    def test_free_then_available_then_for_sale_then_checked_out(self):
+        docs = [
+            self._doc("OL1M", ia="out"),
+            self._doc("OL2M", access="no_ebook", providers=("betterworldbooks",)),
+            self._doc("OL3M", ia="in"),
+            self._doc("OL4M", access="public", ia="free"),
+            self._doc("OL5M", ia="unknown"),
+        ]
+        listed, _, post = self._run(docs, {"out": "borrow_unavailable", "in": "borrow_available"})
+        assert self._keys(listed) == ["OL4M", "OL3M", "OL2M", "OL5M", "OL1M"]
+        assert post.call_args.kwargs["json"] == {"ids": ["out", "in", "unknown"]}
+
+    def test_the_preferred_language_first_within_a_rank(self):
+        docs = [self._doc("OL1M", ia="a", language=("fre",)), self._doc("OL2M", ia="b")]
+        listed, _, _ = self._run(docs, {"a": "borrow_available", "b": "borrow_available"})
+        assert self._keys(listed) == ["OL2M", "OL1M"]
+
+    def test_each_is_the_work_leading_with_the_edition_and_its_offers(self):
+        docs = [self._doc("OL1M", ia="brick", providers=("ia", "betterworldbooks"))]
+        listed, _, _ = self._run(docs, {"brick": "borrow_available"}, language="en")
+        publication = listed[0].model_dump()
+        self_link = next(l for l in publication["links"] if l["rel"] == "self")
+        assert self_link["href"] == "https://openlibrary.org/opds/works/OL66554W?language=en&edition=OL1M"
+        offers = [l for l in publication["links"] if l.get("properties", {}).get("edition")]
+        assert [(l["href"], l["properties"]["edition"]["offer"]["rel"]) for l in offers] == [
+            (IA_WEBPUB.format("brick"), BORROW),
+            ("https://openlibrary.org/opds/books/OL1M", BUY),
+        ]
+        assert offers[0]["properties"]["edition"]["offer"]["availability"] == {"state": "available"}
+        assert publication["metadata"]["title"] == "Edition OL1M"
+        assert publication["metadata"]["author"][0]["name"] == "Jane Austen"
+
+    def test_a_free_printing_the_archive_does_not_hold_points_at_its_document(self):
+        listed, _, post = self._run([self._doc("OL1M", access="public", providers=("standard_ebooks",))])
+        offer = next(l for l in listed[0].links if l.properties)
+        assert offer.href == "https://openlibrary.org/opds/books/OL1M"
+        assert offer.properties["edition"]["distributor"] == "Standard Ebooks"
+        post.assert_not_called()
+
+    def test_a_recording_is_an_audiobook(self):
+        listed, _, _ = self._run([self._doc("OL1M", access="public", ia="rec", id_librivox=["253"])])
+        assert listed[0].metadata.type == "http://schema.org/Audiobook"
+
+    def test_an_edition_with_no_offer_is_left_out(self):
+        listed, _, _ = self._run([self._doc("OL1M", access="borrowable", providers=())])
+        assert listed == []
+
+    def test_a_failed_availability_call_lists_the_loans_as_unknown(self):
+        search = type("R", (), {"json": lambda self: {"docs": [self_doc]}})()
+        self_doc = self._doc("OL1M", ia="x")
+        with patch.object(openlibrary, "_get", return_value=search), \
+             patch.object(openlibrary, "_get_http_client") as client:
+            client.return_value.post.side_effect = RuntimeError("down")
+            listed = openlibrary.work_editions("OL66554W", "en")
+        offer = next(l for l in listed[0].links if l.properties)
+        assert "availability" not in offer.properties["edition"]["offer"]
+
+
+class TestWorkLinksItsEditions:
+    def test_a_work_links_every_edition_as_a_feed(self):
+        record = OpenLibraryDataRecord.model_validate(_work_doc())
+        record.request_language = "en,fr"
+        link = next(l for l in record.to_work_publication().links if l.rel == openlibrary.REL_EDITIONS)
+        assert link.href == "https://openlibrary.org/opds/works/OL60149W/editions?language=en,fr"
+        assert link.type == "application/opds+json"
+
+    def test_audiobooks_alone_are_echoed(self):
+        record = OpenLibraryDataRecord.model_validate(_work_doc())
+        record.request_media_type = "audiobook"
+        link = next(l for l in record.to_work_publication().links if l.rel == openlibrary.REL_EDITIONS)
+        assert link.href == "https://openlibrary.org/opds/works/OL60149W/editions?media_type=audiobook"
