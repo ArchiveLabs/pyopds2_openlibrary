@@ -1,4 +1,5 @@
 import atexit as _atexit
+import functools as _functools
 import logging as _logging
 import re as _re
 import threading as _threading
@@ -1370,6 +1371,14 @@ def interest_navigation(
 
 
 def work_genre(subjects: Optional[list[str]]) -> Optional[dict[str, str]]:
+    """The catalogue genre a work is shelved under (``_work_genre``),
+    remembered by the subjects: a feed asks it twice for each card, and it
+    was four fifths of the time a page of twenty took to render."""
+    return _work_genre(tuple(subjects or ()), id(OpenLibraryDataProvider.FEATURED_SUBJECTS))
+
+
+@_functools.lru_cache(maxsize=16384)
+def _work_genre(subjects: tuple[str, ...], _genres_id: int) -> Optional[dict[str, str]]:
     """The catalogue genre a work is shelved under: the one of
     ``FEATURED_SUBJECTS`` the most of its subjects name, ties to the
     catalogue's order. A subject names a genre when the genre's words run
@@ -1380,7 +1389,10 @@ def work_genre(subjects: Optional[list[str]]) -> Optional[dict[str, str]]:
     relevance, and an exact "History" sat 92nd of Moby-Dick's 97 while three
     of them said fiction, historical. Only genres with a ``key`` qualify;
     Standard Ebooks is a publisher, not a subject. A key that counts only
-    with another (``biography`` and ``history``) names no genre alone."""
+    with another (``biography`` and ``history``) names no genre alone.
+
+    ``_genres_id`` names the list of genres the answer was worked out for,
+    so that another list (a test's) is not answered from this one's."""
     genres = [s for s in OpenLibraryDataProvider.FEATURED_SUBJECTS if genre_keys(s)]
     # Every subject key is a phrase of its genre's: "recipes" and "cooking"
     # both name Food and lifestyle.
@@ -1390,7 +1402,7 @@ def work_genre(subjects: Optional[list[str]]) -> Optional[dict[str, str]]:
         for key in genre_keys(s)
     ]
     counts = [0] * len(genres)
-    for name in subjects or []:
+    for name in subjects:
         words = _words(name)
         named = [p for p, (_, phrase) in enumerate(phrases) if _names_phrase(words, phrase)]
         hit = set()

@@ -2,6 +2,7 @@
 ``rel="related"`` feeds titled with the shelf's heading."""
 from __future__ import annotations
 
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pyopds2_openlibrary as openlibrary
@@ -239,3 +240,24 @@ class TestGenreNavigation:
     def test_a_genre_given_by_query_alone_says_no_code(self):
         nav = openlibrary.genre_navigation("https://x/search", {"presentable_name": "Custom", "query": "publisher:x"})
         assert nav.properties is None
+
+
+class TestGenreRemembered:
+    def test_the_same_subjects_are_worked_out_once(self):
+        subjects = ["Fiction, romance, general", "Love stories", "A subject of this test alone"]
+        first = openlibrary.work_genre(subjects)
+        with patch.object(openlibrary, "_names_phrase", side_effect=AssertionError("worked out again")):
+            assert openlibrary.work_genre(list(subjects)) == first
+        assert first is not None and first["code"] == "romance"
+
+    def test_no_subjects_is_no_genre(self):
+        assert openlibrary.work_genre(None) is None
+        assert openlibrary.work_genre([]) is None
+
+    def test_another_list_of_genres_is_not_answered_from_the_first(self):
+        subjects = ["Whaling ships of this test alone"]
+        assert openlibrary.work_genre(subjects) is None
+        with patch.object(OpenLibraryDataProvider, "FEATURED_SUBJECTS", [
+            {"code": "whaling", "presentable_name": "Whaling", "keys": ["whaling"]},
+        ]):
+            assert openlibrary.work_genre(subjects)["code"] == "whaling"
