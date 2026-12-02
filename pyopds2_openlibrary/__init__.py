@@ -97,10 +97,13 @@ Catalog.model_rebuild(force=True)
 
 
 # Matches a single ``ebook_access:`` clause in a Solr query string —
-# either a bare value (``ebook_access:public``) or a range
-# (``ebook_access:[printdisabled TO *]``). Used to strip a baked-in
+# either a bare value (``ebook_access:public``), a range
+# (``ebook_access:[printdisabled TO *]``) or a group
+# (``ebook_access:(borrowable OR public)``). Used to strip a baked-in
 # ebook_access clause before re-applying the user-selected availability mode.
-_EBOOK_ACCESS_CLAUSE_RE = _re.compile(r'\s*ebook_access:(?:\[[^\]]*\]|\S+)')
+# A bare value stops at a bracket: in ``(publisher:"X" ebook_access:public)``
+# the ``)`` closes the query's own group, and without it Solr fails.
+_EBOOK_ACCESS_CLAUSE_RE = _re.compile(r'\s*ebook_access:(?:\[[^\]]*\]|\([^)]*\)|[^\s()]+)')
 
 # A read that has not answered in this long is not going to make the page in
 # time, and while it waits it holds one of the pool's connections; at 30 s a

@@ -1514,6 +1514,32 @@ class TestSearch:
         assert "ebook_access" in q
 
     @patch("pyopds2_openlibrary._get_http_client")
+    def test_stripping_the_ebook_access_filter_keeps_the_brackets(self, mock_get_client):
+        # An interest narrowed by Standard Ebooks' query, as a client's
+        # Classic shelf asks for it: the clause ends at the group's ")".
+        mock_get = MagicMock()
+        mock_get_client.return_value = mock_get
+        response = MagicMock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {"numFound": 0, "docs": []}
+        mock_get.get.return_value = response
+        OpenLibraryDataProvider.search(
+            '(subject_key:"fantasy") AND (publisher:"Standard Ebooks" ebook_access:public)',
+            facets={"mode": "everything"},
+        )
+        q = mock_get.get.call_args.kwargs["params"]["q"]
+        assert '(subject_key:"fantasy") AND (publisher:"Standard Ebooks")' in q
+        assert "ebook_access:public" not in q
+        assert q.count("(") == q.count(")")
+
+    def test_the_ebook_access_clause_pattern(self):
+        from pyopds2_openlibrary import _EBOOK_ACCESS_CLAUSE_RE as clause
+        assert clause.sub("", "cats ebook_access:public") == "cats"
+        assert clause.sub("", "(a ebook_access:public)") == "(a)"
+        assert clause.sub("", "a ebook_access:[printdisabled TO *] b") == "a b"
+        assert clause.sub("", "(a ebook_access:(borrowable OR public))") == "(a)"
+
+    @patch("pyopds2_openlibrary._get_http_client")
     def test_mode_ebooks_appends_filter(self, mock_get_client):
         mock_get = MagicMock()
         mock_get_client.return_value = mock_get
