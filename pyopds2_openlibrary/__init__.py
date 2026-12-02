@@ -347,6 +347,11 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
     # feed composed them (``list_editions``), so a card carries the same
     # alternates as the page it opens. Not a Solr field, never serialised.
     listed_editions: Optional[list["OpenLibraryDataRecord.EditionDoc"]] = Field(None, exclude=True)
+    # Where the search found this record among its results, before the ones
+    # that can be had now were put first (``put_available_first``): the order
+    # to go back to when the loans' states are read again. Not a Solr field,
+    # never serialised.
+    request_position: Optional[int] = Field(None, exclude=True)
 
     @property
     def type(self) -> str:
@@ -1789,6 +1794,158 @@ def _loan_states(identifiers: list[str]) -> dict[str, str]:
             if isinstance(status, str):
                 states[identifier] = status
     return states
+
+
+# ---------------------------------------------------------------------------
+# A search's answer kept, and its loans' states read again
+# ---------------------------------------------------------------------------
+#
+# What a search answers changes slowly, except whether a copy is out on loan.
+# A service can keep the answer for hours (``search_response_data``, and
+# ``search_response_of`` to read it back) and ask only the loans' states when
+# it serves it (``loan_items``, ``loan_states``, ``apply_loan_states``): the
+# cards are then rendered from the kept answer with the states of now. An
+# answer just fetched says the states itself (``loan_states_of``).
+
+def loan_states(identifiers: list[str]) -> dict[str, str]:
+    """Open Library's ``availability.status`` of each Archive item, by
+    identifier, 200 to a call. An item the call did not answer is left out."""
+    return _loan_states(identifiers)
+
+
+def _lent_editions(record: OpenLibraryDataRecord) -> list[OpenLibraryDataRecord.EditionDoc]:
+    """The editions on a record that the Archive lends: the ones a loan's
+    state is said of. The item is the edition's first, as its link's is."""
+    editions = list(record.editions.docs or []) if record.editions else []
+    editions += record.listed_editions or []
+    return [e for e in editions if e.ia and e.ebook_access in ("borrowable", "printdisabled")]
+
+
+def loan_items(records: list[OpenLibraryDataRecord]) -> list[str]:
+    """The Archive items whose loan state the cards of *records* show, each
+    once, in the order the records list them."""
+    return list(dict.fromkeys(e.ia[0] for r in records for e in _lent_editions(r)))
+
+
+def loan_states_of(records: list[OpenLibraryDataRecord]) -> dict[str, str]:
+    """The state each loan on *records* has, by item: what the search that
+    answered them read, for a service to remember beside the states it asks
+    for itself. A loan with no state is left out."""
+    return {
+        e.ia[0]: e.availability.status
+        for r in records for e in _lent_editions(r)
+        if e.availability is not None
+    }
+
+
+def put_available_first(records: list[OpenLibraryDataRecord]) -> None:
+    """Sorts *records* in place: the books that can be had now before the
+    ones checked out, each group in the order the search found them."""
+    records.sort(key=lambda r: (
+        0 if _is_currently_available(r) else 1,
+        r.request_position if r.request_position is not None else 0,
+    ))
+
+
+def apply_loan_states(response: DataProvider.SearchResponse, states: dict[str, Optional[str]]) -> None:
+    """Gives each loan on *response*'s records the state *states* says of
+    its item, and orders by it what a search orders by it: a work's listed
+    editions (``rank_editions``, the preferred provider's still first) and,
+    under a mode, the records themselves (``put_available_first``).
+
+    An item *states* does not name keeps the state it has. One it names
+    with None has no known state: its loan is listed after the ones that can
+    be taken, as a loan is when the call for its state fails.
+    """
+    for record in response.records:
+        for edition in _lent_editions(record):
+            item = edition.ia[0]
+            if item not in states:
+                continue
+            status = states[item]
+            try:
+                edition.availability = (
+                    OpenLibraryDataRecord.EditionAvailability(status=status) if status else None
+                )
+            except ValueError:
+                edition.availability = None
+        if record.listed_editions:
+            preferred = record.request_provider
+            first = [
+                e for e in record.listed_editions
+                if preferred and any(o.provider_name == preferred for o in edition_offers(e))
+            ]
+            keys = {e.key for e in first}
+            record.listed_editions = rank_editions(first) + rank_editions(
+                [e for e in record.listed_editions if e.key not in keys]
+            )
+    if getattr(response, "available_first", False):
+        put_available_first(response.records)
+
+
+def search_response_data(response: DataProvider.SearchResponse) -> dict:
+    """*response* as plain data a cache can keep: what ``search`` answered,
+    with the fields of each record that are not Solr's (the request it was
+    found for, the editions its card lists, where the search found it)."""
+    return {
+        "query": response.query,
+        "limit": response.limit,
+        "offset": response.offset,
+        "sort": response.sort,
+        "total": response.total,
+        "title": getattr(response, "title", None),
+        "params": dict(response.params),
+        "available_first": bool(getattr(response, "available_first", False)),
+        "records": [
+            {
+                "doc": record.model_dump(exclude_none=True),
+                "language": record.request_language,
+                "media_type": record.request_media_type,
+                "provider": record.request_provider,
+                "position": record.request_position,
+                "listed": (
+                    [e.model_dump(exclude_none=True) for e in record.listed_editions]
+                    if record.listed_editions is not None else None
+                ),
+            }
+            for record in response.records
+        ],
+    }
+
+
+def search_response_of(data: dict) -> DataProvider.SearchResponse:
+    """The response ``search_response_data`` made *data* of."""
+    records = []
+    for kept in data["records"]:
+        record = OpenLibraryDataRecord.model_validate(kept["doc"])
+        record.request_language = kept.get("language")
+        record.request_media_type = kept.get("media_type")
+        record.request_provider = kept.get("provider")
+        record.request_position = kept.get("position")
+        if kept.get("listed") is not None:
+            record.listed_editions = [
+                OpenLibraryDataRecord.EditionDoc.model_validate(e) for e in kept["listed"]
+            ]
+        records.append(record)
+    kwargs = {
+        "provider": OpenLibraryDataProvider,
+        "records": records,
+        "total": data["total"],
+        "query": data["query"],
+        "limit": data["limit"],
+        "offset": data["offset"],
+        "sort": data.get("sort"),
+    }
+    title = data.get("title")
+    has_title = "title" in getattr(DataProvider.SearchResponse, "__dataclass_fields__", {})
+    if title is not None and has_title:
+        kwargs["title"] = title
+    response = DataProvider.SearchResponse(**kwargs)
+    if title is not None and not has_title:
+        response.title = title
+    response.params = dict(data.get("params") or {})
+    response.available_first = bool(data.get("available_first"))
+    return response
 
 
 def _listed_offers(edition: OpenLibraryDataRecord.EditionDoc, providers: list[str]) -> list[EditionOffer]:
@@ -4255,6 +4412,7 @@ class OpenLibraryDataProvider(DataProvider):
             record.request_language = language
             record.request_media_type = media_type
             record.request_provider = prefer_provider
+            record.request_position = len(records)
             records.append(record)
 
         total = data.get("numFound", 0)
@@ -4300,8 +4458,7 @@ class OpenLibraryDataProvider(DataProvider):
         # borrow-only filters, and 'buyable' is only testable here.
         if modes:
             records = [r for r in records if any(_passes_mode(r, m) for m in modes)]
-            # Sort available books before unavailable, preserving order within each group
-            records.sort(key=lambda r: (0 if _is_currently_available(r) else 1))
+            put_available_first(records)
 
         # Set total for buyable after ALL filters — client-side filtering means Solr
         # cannot produce an accurate count; use the final post-filter record count.
@@ -4329,6 +4486,9 @@ class OpenLibraryDataProvider(DataProvider):
             response_kwargs["title"] = title
 
         resp = DataProvider.SearchResponse(**response_kwargs)
+        # Whether the records were put in the order of their loans' states,
+        # for ``apply_loan_states`` to put them so again.
+        resp.available_first = bool(modes)
 
         # Backward-compatible fallback for pyopds2 versions that lack title.
         if title is not None and "title" not in getattr(DataProvider.SearchResponse, "__dataclass_fields__", {}):
