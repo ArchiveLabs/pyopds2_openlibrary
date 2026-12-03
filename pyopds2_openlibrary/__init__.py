@@ -1710,26 +1710,25 @@ def list_editions(
 #
 # A work lists a few editions, the best under each language and access tier
 # (``editions_of_works``), and links all of them as a feed of their own
-# (``REL_EDITIONS``). Open Library's ``/search/editions.json`` answers every
-# edition of a work in one call, so the feed costs one call to it and one to
-# ``/availability/v2`` for the loans' states, however many there are.
-#
-# That search answers edition fields alone: no ``providers``, no
-# ``availability`` and no ``opds_acquisitions``. The offers are read off
-# ``ebook_access``, ``ia`` and ``ebook_provider``, and a sale has no price.
-
-# The providers in ``ebook_provider`` that sell their printing: anything else
-# is free (the Archive lends or gives what it holds).
-_SELLERS = frozenset({"betterworldbooks", "bwb", "better_world_books"})
+# (``REL_EDITIONS``). Open Library's ``/search/editions.json`` answers the
+# editions of a work with their loan states (``availability``) and their
+# offers with prices (``acquisitions``), read live, so the feed costs one call
+# to it for each hundred editions, the most it answers at a time with them.
 
 _WORK_EDITIONS_FIELDS = (
     "key", "title", "subtitle", "cover_i", "cover_width", "cover_height",
-    "ebook_access", "language", "ia", "ebook_provider", "publish_year",
-    "author_name", "author_key", "id_librivox",
+    "ebook_access", "language", "ia", "publish_year",
+    "author_name", "author_key", "id_librivox", "availability", "acquisitions",
 )
 
-# Open Library's most editions a call answers; no work has more listed.
+# The most editions the feed lists; no work has more listed.
 _WORK_EDITIONS_MAX = 1000
+
+# The most editions one call answers when it reads loan states and prices.
+_WORK_EDITIONS_PAGE = 100
+
+# The relation of an offer, by Open Library's ``access`` of an acquisition.
+_ACCESS_RELS = {"open-access": REL_OPEN_ACCESS, "borrow": REL_BORROW, "buy": REL_BUY}
 
 # How many identifiers one availability call asks for.
 _AVAILABILITY_BATCH = 200
@@ -1948,36 +1947,56 @@ def search_response_of(data: dict) -> DataProvider.SearchResponse:
     return response
 
 
-def _listed_offers(edition: OpenLibraryDataRecord.EditionDoc, providers: list[str]) -> list[EditionOffer]:
-    """The offers of an edition as ``/search/editions.json`` tells them: the
-    Archive's loan or free copy where it holds one, a sale for each seller,
-    and a free copy from another provider where the Archive holds none."""
-    offers: list[EditionOffer] = []
-    if edition.ia and edition.ebook_access in ("public", "borrowable", "printdisabled"):
-        if edition.ebook_access == "public":
-            offers.append(EditionOffer(REL_OPEN_ACCESS, "ia", None, None))
-        else:
-            offers.append(EditionOffer(REL_BORROW, "ia", None, _availability_state(edition)))
-    elif edition.ebook_access == "public":
-        free = next((p for p in providers if p != "ia" and p not in _SELLERS and p != "librivox"), None)
-        if free:
-            offers.append(EditionOffer(REL_OPEN_ACCESS, free, None, None))
-    for provider in providers:
-        if provider in _SELLERS:
-            offers.append(EditionOffer(REL_BUY, provider, None, None))
-    return offers
+def _price_of(text: Optional[str]) -> Optional[dict]:
+    """``{value, currency}`` of a price as Open Library writes it, ``1.1 USD``."""
+    amount = _parse_price_amount(text) if text else None
+    parts = (text or "").split(maxsplit=1)
+    return {"value": amount, "currency": parts[1]} if amount is not None and len(parts) > 1 else None
 
 
-def _listed_rank(offers: list[EditionOffer]) -> int:
+def _listed_offers(
+    edition: OpenLibraryDataRecord.EditionDoc,
+    acquisitions: list[OpenLibraryDataRecord.EditionProvider],
+) -> list[EditionOffer]:
+    """The best offer of each provider of an edition, as Open Library's
+    ``acquisitions`` tell them: a loan with the edition's loan state, a sale
+    with its price. LibriVox's row is its catalogue page, left out: the
+    Archive serves the recording. A printing the Archive holds that came
+    without a row of its own is still an Archive offer."""
+    state = _availability_state(edition)
+    candidates: list[EditionOffer] = []
+    for row in acquisitions:
+        rel = _ACCESS_RELS.get(row.access or "")
+        provider = (row.provider_name or "").strip().lower().replace(" ", "_")
+        if rel is None or not provider or provider == "librivox":
+            continue
+        candidates.append(EditionOffer(
+            rel, provider, _price_of(row.price) if rel == REL_BUY else None,
+            state if rel == REL_BORROW else None,
+            _source_url(row.source_url), row.feed_name or None,
+        ))
+    if (
+        edition.ia and edition.ebook_access in ("public", "borrowable", "printdisabled")
+        and not any(o.provider_name == "ia" for o in candidates)
+    ):
+        rel = REL_OPEN_ACCESS if edition.ebook_access == "public" else REL_BORROW
+        candidates.append(EditionOffer(rel, "ia", None, state if rel == REL_BORROW else None))
+    best: dict[str, EditionOffer] = {}
+    for offer in sorted(candidates, key=lambda o: offer_rank(o.rel, o.availability, o.price)):
+        best.setdefault(cast(str, offer.provider_name), offer)
+    return list(best.values())
+
+
+def _listed_rank(offers: list[EditionOffer]) -> tuple[int, float]:
     """Where an edition of the feed sorts, by its best offer: free, then a
-    loan that can be taken now, then for sale, then a loan whose state is
-    unknown, then one that is checked out."""
-    def rank(offer: EditionOffer) -> int:
+    loan that can be taken now, then for sale (cheapest first), then a loan
+    whose state is unknown, then one that is checked out."""
+    def rank(offer: EditionOffer) -> tuple[int, float]:
         if offer.rel == REL_OPEN_ACCESS:
-            return 0
+            return (0, 0.0)
         if offer.rel == REL_BUY:
-            return 2
-        return {"available": 1, None: 3, "unavailable": 4}[offer.availability]
+            return (2, float(offer.price["value"]) if offer.price else float("inf"))
+        return ({"available": 1, None: 3, "unavailable": 4}[offer.availability], 0.0)
     return min(rank(o) for o in offers)
 
 
@@ -2031,24 +2050,33 @@ def work_editions(
     """Every edition of a work a reader of *language* can have, as the
     publications of a feed, best first: free, then a loan that can be taken
     now, then for sale, then a loan that is checked out. Within each, the
-    reader's preferred language first, then Open Library's order. Empty when
-    the work has none (or there is no such work).
+    reader's preferred language first, then the cheapest sale, then Open
+    Library's order. Empty when the work has none (or there is no such
+    work).
 
-    A failed editions search raises; a failed availability call lists the
-    loans with an unknown state."""
+    A failed editions search raises; an edition Open Library gives no loan
+    state for is listed with an unknown one."""
+    from concurrent.futures import ThreadPoolExecutor
+
     language = canonical_language(language)
     media_type = canonical_media_type(media_type)
-    r = _get(
-        f"{OpenLibraryDataProvider.BASE_URL}/search/editions.json",
-        params={
-            "q": _work_editions_query(work_olid, language, access, media_type),
-            "limit": _WORK_EDITIONS_MAX,
-            "fields": ",".join(_WORK_EDITIONS_FIELDS),
-        },
-    )
-    docs = [d for d in r.json().get("docs", []) if isinstance(d, dict) and d.get("key")]
-    lent = [d["ia"][0] for d in docs if d.get("ia") and d.get("ebook_access") != "public"]
-    states = _loan_states(list(dict.fromkeys(lent))) if lent else {}
+    params = {
+        "q": _work_editions_query(work_olid, language, access, media_type),
+        "limit": _WORK_EDITIONS_PAGE,
+        "fields": ",".join(_WORK_EDITIONS_FIELDS),
+    }
+    url = f"{OpenLibraryDataProvider.BASE_URL}/search/editions.json"
+
+    def page(offset: int) -> dict:
+        return _get(url, params={**params, **({"offset": offset} if offset else {})}).json()
+
+    first = page(0)
+    answers = [first]
+    offsets = range(_WORK_EDITIONS_PAGE, min(first.get("numFound") or 0, _WORK_EDITIONS_MAX), _WORK_EDITIONS_PAGE)
+    if offsets:
+        with ThreadPoolExecutor(max_workers=min(len(offsets), 4)) as pool:
+            answers += list(pool.map(page, offsets))
+    docs = [d for a in answers for d in a.get("docs") or [] if isinstance(d, dict) and d.get("key")]
 
     marcs = [m for code in parse_languages(language) if (m := iso_639_1_to_marc(code))]
 
@@ -2056,9 +2084,10 @@ def work_editions(
         found = [marcs.index(m) for m in edition.language or [] if m in marcs]
         return min(found) if found else len(marcs)
 
-    listed: list[tuple[tuple[int, int], Publication]] = []
+    listed: list[tuple[tuple, Publication]] = []
     for doc in docs:
-        status = states.get(doc["ia"][0]) if doc.get("ia") else None
+        availability = doc.get("availability")
+        status = availability.get("status") if isinstance(availability, dict) else None
         edition = OpenLibraryDataRecord.EditionDoc.model_validate({
             **{k: v for k, v in doc.items() if k in (
                 "key", "title", "subtitle", "cover_i", "cover_width", "cover_height",
@@ -2069,12 +2098,16 @@ def work_editions(
             # edition is typed an audiobook.
             **({"providers": [{"provider_name": "librivox", "format": "audio"}]} if doc.get("id_librivox") else {}),
         })
-        providers = [p for p in doc.get("ebook_provider") or [] if isinstance(p, str)]
-        offers = _listed_offers(edition, providers)
+        acquisitions = [
+            OpenLibraryDataRecord.EditionProvider.model_validate(row)
+            for row in doc.get("acquisitions") or [] if isinstance(row, dict)
+        ]
+        offers = _listed_offers(edition, acquisitions)
         if not offers:
             continue
         publication = _listed_publication(work_olid, doc, edition, offers, language, media_type)
-        listed.append(((_listed_rank(offers), preference(edition)), publication))
+        rank, price = _listed_rank(offers)
+        listed.append(((rank, preference(edition), price), publication))
     listed.sort(key=lambda pair: pair[0])
     return [publication for _, publication in listed]
 
