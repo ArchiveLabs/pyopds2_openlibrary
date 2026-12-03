@@ -116,7 +116,10 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
     ]),
     ("childrens-books", "Children’s books", [
         ("stories", "Stories", _key("children's_fiction", "children's_stories", "juvenile_fiction")),
-        (None, None, _key("juvenile_literature")),
+        # Popular novels carry "Juvenile literature" from some of their
+        # editions (Gravity's Rainbow): the key counts only on a book not
+        # tagged as fiction. Children's fiction comes in by Stories.
+        (None, None, f'({_key("juvenile_literature")} AND NOT {_key("fiction")})'),
         ("poetry", "Poetry", _key("children's_poetry", "juvenile_poetry", "stories_in_rhyme")),
         ("bedtime", "Bedtime", _key("bedtime")),
         ("picture-books", "Picture books", _key("picture_books")),

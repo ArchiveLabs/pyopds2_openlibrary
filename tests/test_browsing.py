@@ -68,6 +68,17 @@ class TestTheDesignsLists:
             'subject_key:("children\'s_fiction" AND "humorous_stories")',
         ]
 
+    def test_juvenile_literature_counts_only_on_a_book_not_tagged_fiction(self):
+        row = category("childrens-books")["sources"][1]
+        assert row == '(subject_key:"juvenile_literature" AND NOT subject_key:"fiction")'
+        assert clause_matches(row, {"juvenile_literature"}, set())
+        assert not clause_matches(row, {"juvenile_literature", "fiction"}, set())
+
+    def test_the_fiction_key_juvenile_literature_leaves_out_does_not_name_childrens_books(self):
+        keys = category("childrens-books")["keys"]
+        assert "juvenile_literature" in keys
+        assert "fiction" not in keys
+
     def test_the_politics_chip_is_political_science_alone(self):
         assert subcategory("politics-and-law", "politics")["sources"] == [
             f'(subject_key:"political_science" AND {NOT_FICTION})',
