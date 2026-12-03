@@ -686,8 +686,8 @@ class TestMetadata:
             editions={"docs": [{"key": "/books/OL1M", "title": "Edition", "description": "Edition desc"}]},
         ).metadata()
         from_work = _record(key="/works/OL1W", title="Book", description="Work desc").metadata()
-        assert from_edition.description == "Edition desc"
-        assert from_work.description == "Work desc"
+        assert from_edition.description == "<p>Edition desc</p>"
+        assert from_work.description == "<p>Work desc</p>"
 
     def test_description_does_not_fallback_to_work_when_edition_missing_description(self):
         metadata = _record(

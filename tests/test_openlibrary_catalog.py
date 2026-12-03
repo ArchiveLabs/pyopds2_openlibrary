@@ -197,7 +197,7 @@ class TestOpenLibraryDataRecord:
 
         assert metadata.title == "Test Book"
         assert metadata.subtitle == "A Test Subtitle"
-        assert metadata.description == "A test description"
+        assert metadata.description == '<p><strong>A</strong> test <a href="https://example.org">description</a></p>'
         assert metadata.author is not None
         assert len(metadata.author) == 1
         assert metadata.author[0].name == "Test Author"

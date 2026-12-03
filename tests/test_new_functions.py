@@ -148,7 +148,7 @@ class TestFetchAuthorBio:
         name, bio = fetch_author_bio("OL123A")
         
         assert name == "John Doe"
-        assert bio == "An American author."
+        assert bio == "<p>An American author.</p>"
 
     @patch("pyopds2_openlibrary._get")
     def test_fetch_author_bio_with_personal_name(self, mock_get):
@@ -163,11 +163,11 @@ class TestFetchAuthorBio:
         name, bio = fetch_author_bio("OL456A")
         
         assert name == "John Michael Doe"
-        assert bio == "Author biography."
+        assert bio == "<p>Author biography.</p>"
 
     @patch("pyopds2_openlibrary._get")
-    def test_strips_markdown_from_bio(self, mock_get):
-        """Markdown in bio is stripped to plain text."""
+    def test_renders_markdown_in_bio(self, mock_get):
+        """Markdown in bio is rendered to HTML."""
         response = MagicMock()
         response.json.return_value = {
             "name": "Author",
@@ -177,7 +177,7 @@ class TestFetchAuthorBio:
         
         name, bio = fetch_author_bio("OL789A")
         
-        assert bio == "Bold and italic text."
+        assert bio == "<p><strong>Bold</strong> and <em>italic</em> text.</p>"
 
     @patch("pyopds2_openlibrary._get")
     def test_handles_dict_bio_value(self, mock_get):
@@ -191,7 +191,7 @@ class TestFetchAuthorBio:
         
         name, bio = fetch_author_bio("OLABCA")
         
-        assert bio == "Bio text"
+        assert bio == "<p>Bio text</p>"
 
     @patch("pyopds2_openlibrary._get")
     def test_returns_none_on_error(self, mock_get):

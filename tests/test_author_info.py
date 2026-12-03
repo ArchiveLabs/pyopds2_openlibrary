@@ -58,14 +58,14 @@ class TestFetchAuthorInfo:
             {"id": 15165689, "width": 3185, "height": 3791},
         )
         info = fetch_author_info("OL31353A")
-        assert info == AuthorInfo("Ursula K. Le Guin", "An American author.", 15165689, 420, 500)
+        assert info == AuthorInfo("Ursula K. Le Guin", "<p>An <em>American</em> author.</p>", 15165689, 420, 500)
 
     @patch("pyopds2_openlibrary._get")
     def test_bio_may_be_a_text_object(self, mock_get):
         mock_get.side_effect = _responses(
             {"name": "A", "bio": {"type": "/type/text", "value": "Bio text"}},
         )
-        assert fetch_author_info("OL31353A").bio == "Bio text"
+        assert fetch_author_info("OL31353A").bio == "<p>Bio text</p>"
 
     @patch("pyopds2_openlibrary._get")
     def test_no_photo_means_no_photo_fields_and_no_second_request(self, mock_get):
@@ -85,7 +85,7 @@ class TestFetchAuthorInfo:
             {"name": "A", "bio": "B", "photos": [15165689]}, RuntimeError("covers down"),
         )
         info = fetch_author_info("OL31353A")
-        assert info == AuthorInfo("A", "B", 15165689, None, None)
+        assert info == AuthorInfo("A", "<p>B</p>", 15165689, None, None)
 
     @patch("pyopds2_openlibrary._get")
     def test_unknown_size_is_not_guessed(self, mock_get):
@@ -114,7 +114,7 @@ class TestFetchAuthorInfo:
         mock_get.side_effect = _responses(
             {"name": "A", "bio": "B", "photos": [15165689]}, {"width": 100, "height": 100},
         )
-        assert fetch_author_bio("OL31353A") == ("A", "B")
+        assert fetch_author_bio("OL31353A") == ("A", "<p>B</p>")
 
 
 class TestAuthorPhotoLinks:

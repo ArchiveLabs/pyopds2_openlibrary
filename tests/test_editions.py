@@ -543,7 +543,7 @@ class TestWorkPublication:
         assert publication["metadata"]["title"] == "Howl's Moving Castle"
         assert publication["metadata"]["language"] == ["en"]
         assert publication["metadata"]["@type"] == "http://schema.org/Book"
-        assert publication["metadata"]["description"].startswith("Sophie")
+        assert publication["metadata"]["description"].startswith("<p>Sophie")
         assert publication["metadata"]["aggregateRating"]["ratingValue"] == 4.3
         assert publication["images"][0]["href"] == "https://covers.openlibrary.org/b/id/2-L.jpg"
         assert not any("/acquisition/" in str(l["rel"]) for l in publication["links"])

@@ -574,7 +574,7 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
             title=book.title or self.title or "Untitled",
             subtitle=book.subtitle,
             author=self._authors(),
-            description=strip_markdown(desc) if desc else None,
+            description=(markdown_to_html(desc) or None) if desc else None,
             language=[lang for marc_lang in (book.language or []) if (lang := marc_language_to_iso_639_1(marc_lang))],
             published=edition_published(edition) if edition else None,
             # TODO: Use the edition-specific pagecount
@@ -650,7 +650,7 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
             title=title or "Untitled",
             subtitle=subtitle,
             author=self._authors(language),
-            description=strip_markdown(desc) if desc else None,
+            description=(markdown_to_html(desc) or None) if desc else None,
             language=languages or None,
             numberOfPages=self.number_of_pages_median,
             aggregateRating=self._aggregate_rating(),
@@ -2169,6 +2169,140 @@ def strip_markdown(text: str) -> str:
     return result.strip()
 
 
+# The tags whose text is not text: dropped with what they hold.
+_HIDDEN_TAGS = frozenset({"script", "style", "template", "noscript", "iframe", "object", "svg", "math"})
+# The tags that end a paragraph in a block of raw HTML.
+_BLOCK_TAGS = frozenset({
+    "p", "div", "section", "article", "blockquote", "li", "ul", "ol", "dl", "dt", "dd",
+    "h1", "h2", "h3", "h4", "h5", "h6", "hr", "pre", "table", "tr", "center",
+})
+_BREAK = "\x00"
+_PARAGRAPH = "\x01"
+
+
+class _RawHTMLText(_HTMLParser):
+    """The text of raw HTML, with a mark where a line or a paragraph ends."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+        self._hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        self._tag(tag, closing=False)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in _HIDDEN_TAGS:
+            return
+        self._tag(tag, closing=False)
+
+    def handle_endtag(self, tag):
+        self._tag(tag, closing=True)
+
+    def _tag(self, tag: str, closing: bool):
+        if tag in _HIDDEN_TAGS:
+            self._hidden = max(0, self._hidden + (-1 if closing else 1))
+        elif self._hidden:
+            return
+        elif tag == "br":
+            self._parts.append(_BREAK)
+        elif tag in _BLOCK_TAGS:
+            self._parts.append(_PARAGRAPH)
+
+    def handle_data(self, data: str):
+        if not self._hidden:
+            self._parts.append(data)
+
+    def paragraphs(self) -> list[list[str]]:
+        """The paragraphs, each a list of its lines, white space as HTML has it."""
+        out = []
+        for paragraph in "".join(self._parts).split(_PARAGRAPH):
+            lines = [" ".join(line.split()) for line in paragraph.split(_BREAK)]
+            while lines and not lines[0]:
+                lines.pop(0)
+            while lines and not lines[-1]:
+                lines.pop()
+            if lines:
+                out.append(lines)
+        return out
+
+
+def _raw_block_html(content: str) -> str:
+    """A block of raw HTML as paragraphs of its text alone."""
+    parser = _RawHTMLText()
+    parser.feed(content)
+    parser.close()
+    return "".join(
+        "<p>" + "<br />\n".join(_escape_html(line) for line in lines) + "</p>\n"
+        for lines in parser.paragraphs()
+    )
+
+
+def _tag_name(html: str) -> tuple[str, bool]:
+    """The name of the raw HTML tag *html* (lower case), and whether it closes."""
+    match = _re.match(r"<\s*(/?)\s*([a-zA-Z][a-zA-Z0-9-]*)", html)
+    if not match:
+        return "", False
+    return match.group(2).lower(), bool(match.group(1))
+
+
+def _drop_inline_html(children: list) -> list:
+    """An inline run without its raw HTML: a tag goes and its text stays, a
+    <br> is a line break, and what a script or a style holds goes with it."""
+    kept = []
+    hidden = 0
+    for token in children:
+        if token.type == "html_inline":
+            name, closing = _tag_name(token.content)
+            if name in _HIDDEN_TAGS and not token.content.rstrip().endswith("/>"):
+                hidden = max(0, hidden + (-1 if closing else 1))
+            elif name == "br" and not hidden:
+                token.type, token.tag, token.content = "hardbreak", "br", ""
+                kept.append(token)
+            continue
+        if not hidden:
+            kept.append(token)
+    return kept
+
+
+def _escape_html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _image_as_text(self, tokens, idx, options, env):
+    # A picture in a description is its words: the feed's HTML carries no
+    # images, which a reader would have to fetch from anywhere.
+    return _escape_html(self.renderInlineAsText(tokens[idx].children or [], options, env))
+
+
+_md_html = _MarkdownIt("commonmark")
+_md_html.add_render_rule("image", _image_as_text)
+
+
+def markdown_to_html(text: str) -> str:
+    """Open Library's Markdown as HTML, with its raw HTML dropped.
+
+    Open Library renders a description's Markdown to HTML and sanitizes
+    the result. Here the Markdown is rendered (paragraphs, lists, links,
+    emphasis, headings, quotes and rules) and every raw HTML tag in the
+    source is dropped, so the only tags in the answer are the ones
+    markdown-it writes. A tag's text stays; a ``<br>`` stays a line break;
+    a raw block's paragraphs stay paragraphs; a script or a style goes
+    with all it holds. markdown-it refuses ``javascript:``, ``vbscript:``,
+    ``file:`` and ``data:`` links, and an image is its alternative text.
+    """
+    tokens = _md_html.parse(text.replace("\r\n", "\n"))
+    for token in tokens:
+        if token.type == "html_block":
+            token.content = _raw_block_html(token.content)
+        elif token.type == "inline" and token.children:
+            token.children = _drop_inline_html(token.children)
+    # A paragraph that held raw HTML alone is empty now.
+    html = _md_html.renderer.render(tokens, _md_html.options, {})
+    html = _re.sub(r"<p>\s*</p>\n?", "", html)
+    return html.strip()
+
+
 def _is_latin_name(text: str) -> bool:
     """Return True if every alphabetic character in *text* is Latin-script.
 
@@ -2249,7 +2383,7 @@ def _fetch_photo_size(photo_id: int) -> Optional[tuple[int, int]]:
 def fetch_author_info(olid: str) -> AuthorInfo:
     """Fetch name, bio and photo of an author from the OpenLibrary author API.
 
-    The bio has been stripped of Markdown/HTML. A failure to size the photo
+    The bio is HTML, from its Markdown (``markdown_to_html``). A failure to size the photo
     only drops the size; any other failure returns an all-``None``
     ``AuthorInfo``. Never raises.
     """
@@ -2268,7 +2402,7 @@ def fetch_author_info(olid: str) -> AuthorInfo:
         raw_bio = data.get("bio")
         if isinstance(raw_bio, dict):
             raw_bio = raw_bio.get("value")
-        bio: Optional[str] = strip_markdown(raw_bio) if raw_bio else None
+        bio: Optional[str] = (markdown_to_html(raw_bio) or None) if raw_bio else None
         photo_id = _first_photo_id(data.get("photos"))
     except Exception:
         return _NO_AUTHOR_INFO
@@ -2285,7 +2419,7 @@ def fetch_author_info(olid: str) -> AuthorInfo:
 def fetch_author_bio(olid: str) -> tuple[Optional[str], Optional[str]]:
     """Fetch author name and bio from the OpenLibrary author API.
 
-    Returns ``(name, bio)`` where bio has been stripped of Markdown/HTML.
+    Returns ``(name, bio)`` where bio is HTML, from its Markdown.
     Returns ``(None, None)`` on any failure — never raises.
     """
     info = fetch_author_info(olid)
