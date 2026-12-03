@@ -9,7 +9,7 @@ import unicodedata as _unicodedata
 from html.parser import HTMLParser as _HTMLParser
 from typing import List, Optional, TypedDict, Union, cast
 from typing_extensions import Literal
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 from markdown_it import MarkdownIt as _MarkdownIt
@@ -760,6 +760,28 @@ _IA_AUTHENTICATE = {
 }
 
 
+def _download_href(acq: "OpenLibraryDataRecord.EditionProvider") -> Optional[str]:
+    """The address a client fetches for *acq*.
+
+    Standard Ebooks answers a file under ``/downloads/`` with an HTML page
+    (its thank-you page, which then starts the download) unless the request
+    says where it comes from; its own OPDS feed gives every file as
+    ``…?source=feed``. Open Library builds these addresses from the
+    edition's identifier, without it, so a reader was handed a web page for
+    an epub. A row harvested from the feed already carries it.
+    """
+    url = acq.url
+    if not url or acq.provider_name != "standard_ebooks" or acq.format not in _DOWNLOADABLE_FORMATS:
+        return url
+    parts = urlsplit(url)
+    if parts.hostname != "standardebooks.org" or "/downloads/" not in parts.path:
+        return url
+    if "source" in parse_qs(parts.query, keep_blank_values=True):
+        return url
+    query = f"{parts.query}&source=feed" if parts.query else "source=feed"
+    return parts._replace(query=query).geturl()
+
+
 def _build_external_acquisition_link(
     edition: OpenLibraryDataRecord.EditionDoc,
     acq: OpenLibraryDataRecord.EditionProvider,
@@ -779,7 +801,7 @@ def _build_external_acquisition_link(
         rel = "http://opds-spec.org/acquisition/open-access"
 
     link = Link(
-        href=acq.url,
+        href=_download_href(acq),
         rel=rel,
         type=map_ol_format_to_mime(acq.format) if acq.format else None,
         properties={}
