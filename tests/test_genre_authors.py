@@ -77,7 +77,7 @@ class TestGenreAuthorQuery:
     def test_it_asks_for_the_genres_books_as_its_feed_does(self):
         fantasy = openlibrary.featured_genre("fantasy")
         assert openlibrary.genre_author_query(fantasy) == openlibrary.genre_query(fantasy)
-        assert openlibrary.genre_query(fantasy).startswith('(subject_key:("fantasy" OR "fantasy_fiction" OR ')
+        assert openlibrary.genre_query(fantasy).startswith('((subject_key:("fantasy" OR "fantasy_fiction" OR ')
         assert openlibrary.genre_query(fantasy).endswith(
             ' -subject:"content_warning:cover" ebook_access:[borrowable TO *]'
         )
@@ -85,7 +85,7 @@ class TestGenreAuthorQuery:
     def test_the_readers_languages_narrow_it(self):
         crime = openlibrary.featured_genre("crime")
         q = openlibrary.genre_author_query(crime, "en,fr")
-        assert q.startswith('subject_key:("crime_fiction" OR "detective_and_mystery_stories" OR ')
+        assert q.startswith('(subject_key:("crime_fiction" OR "detective_and_mystery_stories" OR ')
         assert q.endswith(" language:(eng OR fre)")
 
     def test_a_code_is_a_reading_interest_first(self):

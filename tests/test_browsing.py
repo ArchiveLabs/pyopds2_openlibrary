@@ -11,6 +11,7 @@ from pyopds2_openlibrary import OpenLibraryDataProvider
 from pyopds2_openlibrary.browsing import (
     BROWSE_CATEGORIES,
     NOT_FICTION,
+    NOT_LIFE_STORY,
     READING_INTERESTS,
     category,
     clause_matches,
@@ -115,6 +116,28 @@ class TestNonFiction:
         for code in ("crime-and-thrillers", "romance", "fantasy", "sci-fi", "fiction", "classics", "childrens-books", "humor"):
             assert not any(NOT_FICTION in s for s in category(code)["sources"]), code
 
+    def test_NOT_LIFE_STORY(self):
+        assert NOT_LIFE_STORY == 'NOT subject_key:("personal_narratives" OR "autobiography")'
+
+    def test_every_row_of_a_fiction_genre_leaves_out_the_life_stories_but_true_crime(self):
+        for code in ("crime-and-thrillers", "romance", "fantasy", "sci-fi", "fiction"):
+            for s in category(code)["sources"]:
+                if s == 'subject_key:"true_crime"':
+                    continue
+                assert s.endswith(f" AND {NOT_LIFE_STORY})"), (code, s)
+        assert subcategory("crime-and-thrillers", "true-crime")["sources"] == ['subject_key:"true_crime"']
+        assert subcategory("fiction", "adventure")["sources"][0].endswith(f" AND {NOT_LIFE_STORY})")
+
+    def test_classics_childrens_books_humor_and_non_fiction_keep_the_life_stories(self):
+        for c in BROWSE_CATEGORIES:
+            if c["code"] in ("crime-and-thrillers", "romance", "fantasy", "sci-fi", "fiction"):
+                continue
+            assert not any(NOT_LIFE_STORY in s for s in c["sources"]), c["code"]
+
+    def test_the_life_story_keys_a_row_leaves_out_do_not_name_the_category(self):
+        assert "autobiography" not in category("fantasy")["keys"]
+        assert "personal_narratives" not in category("fiction")["keys"]
+
     def test_an_interest_of_a_non_fiction_category_leaves_out_fiction_too(self):
         assert all(NOT_FICTION in s for s in reading_interest("science")["sources"])
         arts = reading_interest("arts")["sources"]
@@ -149,7 +172,7 @@ class TestInterests:
         assert interest["target"] == {"category": "fantasy"}
         # The hidden row and Fantasy romance's are in it too.
         assert interest["sources"] == category("fantasy")["sources"]
-        assert 'subject_key:"fiction_romance_fantasy"' in interest["sources"]
+        assert f'(subject_key:"fiction_romance_fantasy" AND {NOT_LIFE_STORY})' in interest["sources"]
 
     def test_new_and_renamed_interests(self):
         assert reading_interest("humor")["target"] == {"category": "humor"}
@@ -169,8 +192,11 @@ class TestInterests:
 class TestQueries:
     def test_a_category_is_any_of_its_rows_hidden_ones_included(self):
         query = openlibrary.genre_query(category("romance"))
-        assert query.startswith('(subject_key:("fiction_romance_general" OR "love_stories" OR "romance" OR "romance_fiction") OR ')
-        assert 'subject_key:"fiction_romance_paranormal_general")' in query
+        assert query.startswith(
+            '((subject_key:("fiction_romance_general" OR "love_stories" OR "romance" OR "romance_fiction")'
+            f' AND {NOT_LIFE_STORY}) OR '
+        )
+        assert f'(subject_key:"fiction_romance_paranormal_general" AND {NOT_LIFE_STORY}))' in query
         assert query.endswith(' -subject:"content_warning:cover" ebook_access:[borrowable TO *]')
 
     def test_a_row_keeps_its_conditions(self):

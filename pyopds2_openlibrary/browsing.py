@@ -12,9 +12,10 @@ Each row is a complete Solr clause as the design gives it, conditions and
 all (``subject_key:("biography" AND "history")``): it is never taken apart,
 only joined to the others with OR. In a non-fiction category, each row
 also leaves out the books tagged as fiction (``NOT_FICTION``), except the
-rows of a literary form (Poetry and Theater under Arts). The availability
-and language filters are added after, to the whole, by the code that
-searches.
+rows of a literary form (Poetry and Theater under Arts). In a fiction
+genre, each row leaves out the life stories (``NOT_LIFE_STORY``), except
+True crime. The availability and language filters are added after, to the
+whole, by the code that searches.
 """
 
 from __future__ import annotations
@@ -42,6 +43,16 @@ _NON_FICTION = {
     "food-and-lifestyle", "business", "politics-and-law", "science-and-learning",
 }
 _LITERARY_FORMS = {("arts", "poetry"), ("arts", "theater")}
+
+# What a row of a fiction genre leaves out. A popular work has the subjects
+# of all its editions, the wrong ones too: La Nuit has "Fiction, fantasy,
+# general", and The Glass Castle a science fiction key.
+NOT_LIFE_STORY = 'NOT subject_key:("personal_narratives" OR "autobiography")'
+
+# The fiction genres whose rows leave out the life stories, and in them the
+# rows that do not.
+_FICTION_GENRES = {"crime-and-thrillers", "romance", "fantasy", "sci-fi", "fiction"}
+_TRUE_STORIES = {("crime-and-thrillers", "true-crime")}
 
 
 def _key(*keys: str) -> str:
@@ -272,10 +283,13 @@ def plain_keys(clause: str) -> list[str]:
 
 
 def _source(category_code: str, sub: Optional[str], row: str) -> str:
-    """The clause a row searches: the row itself, or in a non-fiction
-    category the row without the books tagged as fiction."""
+    """The clause a row searches: the row itself, in a non-fiction category
+    the row without the books tagged as fiction, and in a fiction genre the
+    row without the life stories."""
     if category_code in _NON_FICTION and (category_code, sub) not in _LITERARY_FORMS:
         return f"({row} AND {NOT_FICTION})"
+    if category_code in _FICTION_GENRES and (category_code, sub) not in _TRUE_STORIES:
+        return f"({row} AND {NOT_LIFE_STORY})"
     return row
 
 

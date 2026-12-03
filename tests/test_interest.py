@@ -67,6 +67,13 @@ class TestWorkInterest:
     def test_a_novel_is_not_counted_for_a_non_fiction_interest(self):
         assert _code(["Biography", "Fiction"]) == "fiction"
 
+    def test_a_life_story_is_not_counted_for_a_fiction_genre(self):
+        # La Nuit: a work's subjects come from all its editions.
+        assert _code(["Personal narratives", "Fiction, fantasy, general", "Biography"]) == "biography"
+        assert _code(["Autobiography", "Science fiction"]) == "biography"
+        assert _code(["Personal narratives", "Fiction"]) is None
+        assert _code(["True crime", "Autobiography"]) == "true-crime"
+
     def test_among_as_specific_the_most_named_then_the_onboardings_order(self):
         assert _code(["Biography", "History"]) == "biography"
         assert _code(["History", "Ancient history", "Biography"]) == "history"
