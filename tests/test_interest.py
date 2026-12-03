@@ -74,6 +74,11 @@ class TestWorkInterest:
         assert _code(["Personal narratives", "Fiction"]) is None
         assert _code(["True crime", "Autobiography"]) == "true-crime"
 
+    def test_a_business_book_with_a_bare_history_is_not_counted_for_history(self):
+        # Stocks for the Long Run: "Stocks -- History".
+        assert _code(["Stocks", "Finance", "Business", "History"]) == "business"
+        assert _code(["Diffusion of innovations", "Business / Economics / Finance", "History"]) is None
+
     def test_among_as_specific_the_most_named_then_the_onboardings_order(self):
         assert _code(["Biography", "History"]) == "biography"
         assert _code(["History", "Ancient history", "Biography"]) == "history"

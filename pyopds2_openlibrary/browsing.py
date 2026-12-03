@@ -55,6 +55,16 @@ _FICTION_GENRES = {"crime-and-thrillers", "romance", "fantasy", "sci-fi", "ficti
 _TRUE_STORIES = {("crime-and-thrillers", "true-crime")}
 
 
+# The keys that make the bare history key a "Business -- History" or
+# "Self-help -- History" heading, not a history book (Stocks for the Long
+# Run, The Richest Man in Babylon, Diffusion of Innovations).
+_NOT_HISTORY = (
+    "accounting", "business", "business__economics", "business__economics__finance", "commerce",
+    "economics", "entrepreneurship", "finance", "investments", "management", "marketing",
+    "personal_finance", "self-help", "self-help_techniques", "success", "success_in_business",
+)
+
+
 def _key(*keys: str) -> str:
     """``subject_key:"a"`` for one key, ``subject_key:("a" OR "b")`` for more."""
     quoted = [f'"{k}"' for k in keys]
@@ -139,7 +149,12 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
         ("artists", "Artists", _all("artists", "biography")),
     ]),
     ("history", "History", [
-        (None, None, _key("history")),
+        # Open Library splits "Stocks -- History" into "Stocks" and "History",
+        # so a business or self-help book carries the bare history key: the
+        # key counts only on a book without the business, finance and
+        # self-help keys. A book about the history of a business topic is
+        # in Business.
+        (None, None, f'({_key("history")} AND NOT {_key(*_NOT_HISTORY)})'),
         ("ancient", "Ancient", _key("ancient_civilization", "ancient_history")),
         ("archaeology", "Archaeology", _key("antiquities", "archaeology")),
         ("world-war-ii", "World War II",

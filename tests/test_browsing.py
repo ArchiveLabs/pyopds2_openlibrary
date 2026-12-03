@@ -79,6 +79,21 @@ class TestTheDesignsLists:
         assert "juvenile_literature" in keys
         assert "fiction" not in keys
 
+    def test_the_bare_history_key_counts_only_on_a_book_without_business_keys(self):
+        # Open Library splits "Stocks -- History" into "Stocks" and "History".
+        row = category("history")["sources"][0]
+        assert row.startswith('((subject_key:"history" AND NOT subject_key:("accounting" OR "business" OR ')
+        assert clause_matches(row, {"history", "world_war_1939-1945"}, set())
+        # Stocks for the Long Run, The Richest Man in Babylon, Diffusion of Innovations.
+        assert not clause_matches(row, {"history", "stocks", "finance", "business"}, set())
+        assert not clause_matches(row, {"history", "wealth", "self-help", "success"}, set())
+        assert not clause_matches(row, {"history", "innovations", "business__economics__finance"}, set())
+
+    def test_the_business_keys_the_history_row_leaves_out_do_not_name_history(self):
+        keys = category("history")["keys"]
+        assert "history" in keys
+        assert "business" not in keys and "finance" not in keys
+
     def test_the_politics_chip_is_political_science_alone(self):
         assert subcategory("politics-and-law", "politics")["sources"] == [
             f'(subject_key:"political_science" AND {NOT_FICTION})',
@@ -162,7 +177,8 @@ class TestNonFiction:
     def test_the_whole_query_still_takes_the_readers_languages(self):
         with patch.object(openlibrary, "fetch_languages_map", return_value={"eng": "en", "fre": "fr"}):
             query = openlibrary.genre_author_query(category("history"), "en,fr")
-        assert query.startswith(f'((subject_key:"history" AND {NOT_FICTION}) OR ')
+        assert query.startswith('(((subject_key:"history" AND NOT subject_key:("accounting" OR ')
+        assert f'"success_in_business")) AND {NOT_FICTION}) OR ' in query
         assert query.endswith(" language:(eng OR fre)")
 
 
