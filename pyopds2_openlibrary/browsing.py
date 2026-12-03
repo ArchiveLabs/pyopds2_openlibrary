@@ -160,7 +160,12 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
         ("music", "Music", _key("music", "music_theory")),
         ("drawing-and-painting", "Drawing and painting", _key("drawing", "painting__paintings")),
         ("photography", "Photography", _key("photography")),
-        ("theater", "Theater", _key("drama", "plays", "theater")),
+        # Novels carry "drama" too (Harry Potter, Dracula): it counts only
+        # on a book not tagged as fiction. The negation is "X AND NOT Y":
+        # Solr reads a bracketed "(NOT Y)" alone in another way.
+        ("theater", "Theater",
+            f'({_key("plays", "theater", "english_drama", "american_drama")}'
+            f' OR ({_key("drama")} AND {NOT_FICTION}))'),
         ("poetry", "Poetry", _key("poetry")),
         (None, None, _key("sculpture")),
     ]),
@@ -251,14 +256,15 @@ _INTERESTS: list[tuple[str, str, str, Optional[str]]] = [
 ]
 
 
-_PLAIN_KEYS = re.compile(r'subject_key:(\((?:"[^"]*"(?: OR )?)+\)|"[^"]*")')
+_PLAIN_KEYS = re.compile(r'(?<!NOT )subject_key:(\((?:"[^"]*"(?: OR )?)+\)|"[^"]*")')
 
 
 def plain_keys(clause: str) -> list[str]:
     """The subject keys a clause takes alone, any one of them enough: those of
     its ``subject_key:"a"`` and ``subject_key:("a" OR "b")`` parts. A key
     that only counts with another (``("biography" AND "history")``) is not
-    one: history alone is not a biography."""
+    one: history alone is not a biography. Nor is a key the clause leaves
+    out (``NOT subject_key:"fiction"``)."""
     keys: list[str] = []
     for group in _PLAIN_KEYS.findall(clause):
         keys += re.findall(r'"([^"]*)"', group)

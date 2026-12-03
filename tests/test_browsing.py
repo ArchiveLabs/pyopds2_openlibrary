@@ -13,6 +13,7 @@ from pyopds2_openlibrary.browsing import (
     NOT_FICTION,
     READING_INTERESTS,
     category,
+    clause_matches,
     plain_keys,
     reading_interest,
     subcategory,
@@ -91,9 +92,24 @@ class TestNonFiction:
 
     def test_poetry_and_theater_are_literary_forms_and_keep_fiction(self):
         assert subcategory("arts", "poetry")["sources"] == ['subject_key:"poetry"']
-        assert subcategory("arts", "theater")["sources"] == ['subject_key:("drama" OR "plays" OR "theater")']
+        assert subcategory("arts", "theater")["sources"] == [
+            '(subject_key:("plays" OR "theater" OR "english_drama" OR "american_drama")'
+            f' OR (subject_key:"drama" AND {NOT_FICTION}))'
+        ]
         assert subcategory("arts", "music")["sources"][0].endswith(f" AND {NOT_FICTION})")
         assert category("arts")["sources"][-1] == f'(subject_key:"sculpture" AND {NOT_FICTION})'
+
+    def test_theater_takes_drama_only_from_books_not_tagged_fiction(self):
+        [row] = subcategory("arts", "theater")["sources"]
+        assert clause_matches(row, {"drama"}, set())
+        assert not clause_matches(row, {"drama", "fiction"}, set())
+        assert not clause_matches(row, {"drama", "juvenile_fiction"}, set())
+        assert clause_matches(row, {"plays", "fiction"}, set())
+        assert clause_matches(row, {"english_drama", "fiction"}, set())
+
+    def test_the_fiction_keys_theater_leaves_out_do_not_name_arts(self):
+        assert "drama" in category("arts")["keys"]
+        assert "fiction" not in category("arts")["keys"]
 
     def test_fiction_categories_and_humor_keep_fiction(self):
         for code in ("crime-and-thrillers", "romance", "fantasy", "sci-fi", "fiction", "classics", "childrens-books", "humor"):
@@ -103,7 +119,7 @@ class TestNonFiction:
         assert all(NOT_FICTION in s for s in reading_interest("science")["sources"])
         arts = reading_interest("arts")["sources"]
         # All but Poetry and Theater.
-        assert sum(NOT_FICTION in s for s in arts) == len(arts) - 2
+        assert sum(s.endswith(f" AND {NOT_FICTION})") for s in arts) == len(arts) - 2
 
     def test_the_fiction_keys_a_row_leaves_out_do_not_name_the_category(self):
         assert "fiction" not in category("history")["keys"]
@@ -165,6 +181,9 @@ class TestQueries:
         assert plain_keys('subject_key:("biography" AND "history")') == []
         assert plain_keys('(subject_key:"mathematics" OR subject_key:("algebra" AND "textbooks"))') == ["mathematics"]
         assert plain_keys('subject_key:("a" OR "b")') == ["a", "b"]
+
+    def test_the_plain_keys_leave_out_a_key_after_not(self):
+        assert plain_keys(f'(subject_key:"drama" AND {NOT_FICTION})') == ["drama"]
 
 
 class TestBrowseTarget:
