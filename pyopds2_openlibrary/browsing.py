@@ -28,8 +28,12 @@ _Row = tuple[Optional[str], Optional[str], str]
 
 # What a non-fiction row leaves out. Open Library splits a heading such as
 # "Spain -- Politics and government -- Fiction" into separate subjects, so a
-# novel carries the subjects of a non-fiction category too.
-NOT_FICTION = 'NOT subject_key:("children\'s_fiction" OR "fiction" OR "juvenile_fiction")'
+# novel carries the subjects of a non-fiction category too. The romance keys
+# count as fiction: a romance novel often has no "fiction" key.
+NOT_FICTION = (
+    'NOT subject_key:("children\'s_fiction" OR "fiction" OR "juvenile_fiction"'
+    ' OR "love_stories" OR "romance" OR "romance_fiction" OR "romans_nouvelles")'
+)
 
 # The categories whose rows leave out fiction, and in them the rows of a
 # literary form, which do not.

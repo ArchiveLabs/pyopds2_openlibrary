@@ -77,7 +77,10 @@ class TestNonFiction:
         assert subcategory("history", "ancient")["sources"] == [
             f'(subject_key:("ancient_civilization" OR "ancient_history") AND {NOT_FICTION})',
         ]
-        assert NOT_FICTION == 'NOT subject_key:("children\'s_fiction" OR "fiction" OR "juvenile_fiction")'
+        assert NOT_FICTION == (
+            'NOT subject_key:("children\'s_fiction" OR "fiction" OR "juvenile_fiction"'
+            ' OR "love_stories" OR "romance" OR "romance_fiction" OR "romans_nouvelles")'
+        )
 
     def test_every_row_of_a_non_fiction_category_hidden_ones_included(self):
         for code in (
