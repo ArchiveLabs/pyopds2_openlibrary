@@ -64,6 +64,15 @@ _NOT_HISTORY = (
     "personal_finance", "self-help", "self-help_techniques", "success", "success_in_business",
 )
 
+# The keys of a Bible study guide or a catechism, which Open Library also
+# tags "Education" and "Textbooks" ("Bible -- Study and teaching --
+# Textbooks"): not a book about education.
+_NOT_EDUCATION = (
+    "bible", "catechetics", "christian_education", "christian_education_of_adults",
+    "christian_education_of_children", "christian_education_of_young_people", "church_music",
+    "jewish_religious_education", "religions", "religious_education", "theology",
+)
+
 
 def _key(*keys: str) -> str:
     """``subject_key:"a"`` for one key, ``subject_key:("a" OR "b")`` for more."""
@@ -245,9 +254,15 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
         ("astronomy", "Astronomy", _key("astronomy")),
         ("ecology", "Ecology", _key("ecology")),
         ("nature", "Nature", _key("natural_history")),
-        ("education", "Education", _all("education", "textbooks")),
+        # Bible study guides and catechisms carry "education" and
+        # "textbooks" too: the row leaves out the books with their keys.
+        ("education", "Education", f'({_all("education", "textbooks")} AND NOT {_key(*_NOT_EDUCATION)})'),
+        # "Language and languages -- Religious aspects" puts theology books
+        # (God-talk, Speaking Christian) in Languages: the key counts only
+        # on a book not tagged as theology.
         ("languages", "Languages",
-            f'({_key("foreign_language_study", "language_and_languages")} OR {_all("english_language", "textbooks")})'),
+            f'({_key("foreign_language_study")} OR ({_key("language_and_languages")} AND NOT {_key("theology")})'
+            f' OR {_all("english_language", "textbooks")})'),
         (None, None, _key("linguistics")),
     ]),
 ]

@@ -94,6 +94,28 @@ class TestTheDesignsLists:
         assert "history" in keys
         assert "business" not in keys and "finance" not in keys
 
+    def test_education_leaves_out_bible_study_guides_and_catechisms(self):
+        # "Bible -- Study and teaching -- Textbooks".
+        row = subcategory("science-and-learning", "education")["sources"][0]
+        assert clause_matches(row, {"education", "textbooks", "teaching"}, set())
+        assert not clause_matches(row, {"bible", "education", "study_and_teaching", "textbooks"}, set())
+        assert not clause_matches(row, {"catholic_church", "education", "religious_education", "textbooks"}, set())
+        # The Irish hedge school and its books: about schools, with "Catholic Church".
+        assert clause_matches(row, {"catholic_church", "education", "schools", "textbooks"}, set())
+
+    def test_language_and_languages_counts_only_on_a_book_not_tagged_theology(self):
+        row = subcategory("science-and-learning", "languages")["sources"][0]
+        assert clause_matches(row, {"language_and_languages", "linguistics"}, set())
+        # God-talk, Speaking Christian: "Language and languages -- Religious aspects".
+        assert not clause_matches(row, {"language_and_languages", "religious_aspects", "theology"}, set())
+        assert clause_matches(row, {"foreign_language_study", "theology"}, set())
+        assert clause_matches(row, {"english_language", "textbooks"}, set())
+
+    def test_the_keys_education_and_languages_leave_out_do_not_name_the_category(self):
+        keys = category("science-and-learning")["keys"]
+        assert "language_and_languages" in keys and "foreign_language_study" in keys
+        assert "theology" not in keys and "bible" not in keys
+
     def test_the_politics_chip_is_political_science_alone(self):
         assert subcategory("politics-and-law", "politics")["sources"] == [
             f'(subject_key:"political_science" AND {NOT_FICTION})',
