@@ -169,6 +169,12 @@ _REQUEST_TIMEOUT: float = 10.0
 _MAX_CONNECTIONS: int = 64
 _MAX_KEEPALIVE_CONNECTIONS: int = 32
 
+# How long an idle connection stays in the pool. Open Library closes an idle
+# connection after 62 to 65 s (measured 2026-12-04), so 55 s keeps it
+# open across a short quiet spell without sending on a closed socket.
+# At 30 s each request after 30 s of quiet paid for a new TLS handshake.
+_KEEPALIVE_EXPIRY: float = 55.0
+
 # HTTP status codes that indicate a transient server-side failure worth retrying.
 _RETRY_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 # Default delays between attempts (seconds): 3 total attempts — immediate, +0.25 s,
@@ -207,11 +213,15 @@ def _get_http_client() -> httpx.Client:
     if _http_client is None:
         with _http_client_lock:
             if _http_client is None:
+                # HTTP/2 sends the parallel calls of a page (a search, a
+                # front page's carousels) over one connection, so they share
+                # one handshake and the warm connection, not one each.
                 _http_client = httpx.Client(
+                    http2=True,
                     limits=httpx.Limits(
                         max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS,
                         max_connections=_MAX_CONNECTIONS,
-                        keepalive_expiry=30.0,
+                        keepalive_expiry=_KEEPALIVE_EXPIRY,
                     ),
                     timeout=httpx.Timeout(
                         connect=5.0,

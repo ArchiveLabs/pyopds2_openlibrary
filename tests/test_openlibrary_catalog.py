@@ -1514,6 +1514,17 @@ class TestHttpClientSingleton:
         # Cleanup
         pyopds2_openlibrary._http_client = None
 
+    def test_client_keeps_connections_warm(self):
+        import pyopds2_openlibrary
+        pyopds2_openlibrary._http_client = None
+        with patch("pyopds2_openlibrary.httpx.Client") as client_cls:
+            pyopds2_openlibrary._get_http_client()
+        pyopds2_openlibrary._http_client = None
+        kwargs = client_cls.call_args.kwargs
+        assert kwargs["http2"] is True
+        # Under Open Library's idle timeout of about 62 s.
+        assert kwargs["limits"].keepalive_expiry == 55.0
+
     def test_get_uses_client_not_httpx_get(self):
         from unittest.mock import patch, MagicMock
         import pyopds2_openlibrary
