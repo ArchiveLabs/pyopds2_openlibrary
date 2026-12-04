@@ -106,6 +106,56 @@ Catalog.model_rebuild(force=True)
 # the ``)`` closes the query's own group, and without it Solr fails.
 _EBOOK_ACCESS_CLAUSE_RE = _re.compile(r'\s*ebook_access:(?:\[[^\]]*\]|\([^)]*\)|[^\s()]+)')
 
+# A query's own ``ebook_access:public``: not a negated one, and not the
+# ``edition.`` one that only picks the edition a work leads with.
+_PUBLIC_DOMAIN_CLAUSE_RE = _re.compile(r'(?<![\w.:-])ebook_access:public(?![\w])')
+
+
+def public_domain_only(query: Optional[str]) -> bool:
+    """Whether *query* asks for public domain books alone
+    (``ebook_access:public``, as Standard Ebooks' shelves do).
+
+    Such a query keeps its clause whatever the availability mode ("mode
+    wins" does not apply to it): its books are the public domain books, in
+    every mode that admits them, and none in a mode that does not. Its
+    facets offer no Borrow and no Buy, and its answer changes slowly."""
+    return bool(query) and _PUBLIC_DOMAIN_CLAUSE_RE.search(query) is not None
+
+
+def _public_domain_mode(mode: str) -> Optional[str]:
+    """The mode a public domain query is searched in: ``open_access`` when
+    *mode* admits public domain books (everything, or a list with
+    open_access), else ``None``: the mode admits none of its books."""
+    modes = parse_modes(mode)
+    return "open_access" if not modes or "open_access" in modes else None
+
+
+def _availability_query(query: str, mode: str) -> tuple[str, str]:
+    """*query* with the availability of *mode*, and the mode it is searched
+    in (``_mode_ebook_access_clause``, ``_edition_scope_clause`` and the
+    post-filter ``_passes_mode`` read it).
+
+    Mode wins: any ebook_access clause baked into the query (a genre's
+    ``[borrowable TO *]``) gives way to the mode's own, so that "Available
+    to Borrow" on a genre filters on the borrow range alone. A public
+    domain query (``public_domain_only``) is the exception: its books are
+    the public domain ones in every mode, so it is searched in open_access,
+    and in a mode that admits no public domain book it finds none.
+    """
+    stripped = _EBOOK_ACCESS_CLAUSE_RE.sub('', query).strip()
+    if public_domain_only(query):
+        searched = _public_domain_mode(mode)
+        if searched is None:
+            # Both clauses: no book is both.
+            return f"{stripped} {_mode_ebook_access_clause(mode)} ebook_access:public".strip(), mode
+        mode = searched
+    return f"{stripped} {_mode_ebook_access_clause(mode)}".strip(), mode
+
+
+# The availability options a public domain query's facets leave out: no
+# public domain book is lent or sold.
+_NOT_PUBLIC_DOMAIN_MODES = frozenset({"ebooks", "buyable"})
+
 # A read that has not answered in this long is not going to make the page in
 # time, and while it waits it holds one of the pool's connections; at 30 s a
 # slow Open Library filled the pool and every other request failed waiting.
@@ -3699,13 +3749,8 @@ class OpenLibraryDataProvider(DataProvider):
             # has no field for it so we cannot produce an accurate count.
             return None
 
-        # Mode wins: strip any baked-in ebook_access clause (group queries
-        # like Standard Ebooks add ebook_access:public) so the selected mode
-        # is what Solr filters on. Counts must match the actual filtered
-        # result set; without this, "Available to Borrow" on Standard Ebooks
-        # would report the open-access count.
-        internal_query = _EBOOK_ACCESS_CLAUSE_RE.sub('', query).strip()
-        internal_query = f"{internal_query} {_mode_ebook_access_clause(mode)}".strip()
+        # The mode's clause in place of the query's, as search() asks.
+        internal_query, mode = _availability_query(query, mode)
 
         # Scope the count to the active languages, matching search().
         if language and 'language:' not in internal_query:
@@ -3878,7 +3923,8 @@ class OpenLibraryDataProvider(DataProvider):
         ) -> str:
             # The query as the page was asked for, in every link: search()
             # strips any ebook_access clause from it and applies the mode's
-            # own ("mode wins"), so Everything returns everything whatever
+            # own ("mode wins", but for a public domain query: see
+            # _availability_query), so Everything returns everything whatever
             # the query bakes in. Rewriting it here as well made the Access
             # links vary two parameters, query and mode, where every other
             # group varies one, and a client reading a group as the one
@@ -3912,6 +3958,8 @@ class OpenLibraryDataProvider(DataProvider):
                     mode=mode,
                     href_fn=lambda val: search_href(mode_val=val),
                     counts=availability_counts,
+                    # Public domain books alone: none is lent or sold.
+                    exclude=set(_NOT_PUBLIC_DOMAIN_MODES) if public_domain_only(query) else None,
                 ),
             },
             {
@@ -4160,6 +4208,8 @@ class OpenLibraryDataProvider(DataProvider):
         controls the ``ebook_access`` filter baked into each query.
 
         Language handling:
+        - ``_STANDARD_EBOOKS_GROUP`` is omitted under a mode that admits no
+          public domain book (Borrow, Buy).
         - ``_STANDARD_EBOOKS_GROUP`` is omitted for non-English languages —
           Standard Ebooks only publishes English public-domain books.
         - The ``trending_score_hourly_sum:[1 TO *]`` and ``readinglog_count``
@@ -4228,7 +4278,9 @@ class OpenLibraryDataProvider(DataProvider):
             _subject_group("Thrillers", "subject:thrillers", ea, sort="trending,trending_score_hourly_sum", require_trending=require_trending),
             ("Textbooks", f'{textbooks_subject} {ea}', "trending"),
         ]
-        if include_standard_ebooks:
+        # Not under Borrow or Buy alone: its books are public domain books
+        # (public_domain_only), and those modes admit none.
+        if include_standard_ebooks and _public_domain_mode(mode) is not None:
             groups.append(_STANDARD_EBOOKS_GROUP)
         return groups
 
@@ -4543,20 +4595,11 @@ class OpenLibraryDataProvider(DataProvider):
         # ``mode`` may be a list: a record is kept if it belongs under any of
         # the listed modes.
         mode = canonical_mode(facets.get('mode') if facets else None)
+        # The mode's ebook_access clause in place of the query's (shared with
+        # _count_for_mode so results and facet counts stay in lockstep); a
+        # public domain query is searched in open_access.
+        internal_query, mode = _availability_query(internal_query, mode)
         modes = parse_modes(mode)
-
-        # Mode wins: strip any ebook_access clause baked into the query
-        # (group queries like Standard Ebooks add ebook_access:public,
-        # subject nav links add [borrowable TO *]) before applying the
-        # selected mode's own clause. Without this, "Available to Borrow"
-        # on an open-access group would silently keep returning open-access
-        # records — Solr would see ebook_access:public and never even
-        # consider the borrow range.
-        internal_query = _EBOOK_ACCESS_CLAUSE_RE.sub('', internal_query).strip()
-        # Apply the mode's ebook_access clause (shared with _count_for_mode so
-        # results and facet counts stay in lockstep). ``everything`` floors to
-        # servable books only — see _mode_ebook_access_clause.
-        internal_query = f"{internal_query} {_mode_ebook_access_clause(mode)}".strip()
 
         # Apply media_type filter (audiobook/ebook) on top of the mode filter.
         internal_query = _apply_media_type_filter(internal_query, media_type)

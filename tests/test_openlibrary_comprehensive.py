@@ -1516,7 +1516,8 @@ class TestSearch:
     @patch("pyopds2_openlibrary._get_http_client")
     def test_stripping_the_ebook_access_filter_keeps_the_brackets(self, mock_get_client):
         # An interest narrowed by Standard Ebooks' query, as a client's
-        # Classic shelf asks for it: the clause ends at the group's ")".
+        # Classic shelf asks for it: the clause ends at the group's ")", and
+        # the query is searched in open_access, its clause over the whole.
         mock_get = MagicMock()
         mock_get_client.return_value = mock_get
         response = MagicMock()
@@ -1528,8 +1529,8 @@ class TestSearch:
             facets={"mode": "everything"},
         )
         q = mock_get.get.call_args.kwargs["params"]["q"]
-        assert '(subject_key:"fantasy") AND (publisher:"Standard Ebooks")' in q
-        assert "ebook_access:public" not in q
+        assert '(subject_key:"fantasy") AND (publisher:"Standard Ebooks") ebook_access:public' in q
+        assert "borrowable" not in q
         assert q.count("(") == q.count(")")
 
     def test_the_ebook_access_clause_pattern(self):
