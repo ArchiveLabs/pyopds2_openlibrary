@@ -1,4 +1,5 @@
 import atexit as _atexit
+import hashlib as _hashlib
 import functools as _functools
 import logging as _logging
 import re as _re
@@ -278,6 +279,61 @@ def _get(url: str, *, params=None, timeout: float = _REQUEST_TIMEOUT) -> httpx.R
     # All retries exhausted — raise_for_status surfaces the last response error.
     r.raise_for_status()
     return r  # unreachable; satisfies type checker
+
+
+# ---------------------------------------------------------------------------
+# A cache that the processes of a service share
+# ---------------------------------------------------------------------------
+#
+# A service that runs more than one process (or restarts) can give the
+# library a shared cache (memcached) on ``OpenLibraryDataProvider.CACHE``.
+# The library keeps there what each search asks for again and again: the
+# editions of each work (``editions_of_works``) and the Latin names of
+# authors (``_resolve_latin_author_names``). Without a cache, the library
+# asks Open Library each time, as before. A cache that fails is logged and
+# skipped.
+
+class SharedCache(typing.Protocol):
+    """What the library needs of a shared cache. Each value is a dict that
+    JSON can hold; a key that is not there is left out of ``get_many``."""
+
+    def get_many(self, keys: list[str]) -> dict[str, dict]: ...
+
+    def set_many(self, values: dict[str, dict], ttl: int) -> None: ...
+
+
+# What a cache key may hold of a work or an author: an OLID, and nothing
+# memcached refuses in a key.
+_CACHE_KEY_PART = _re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _shared_cache() -> Optional[SharedCache]:
+    cls = globals().get("OpenLibraryDataProvider")
+    return getattr(cls, "CACHE", None) if cls is not None else None
+
+
+def _cache_get(keys: list[str]) -> dict[str, dict]:
+    """The entries of *keys* in the shared cache; none without a cache or
+    when it fails."""
+    cache = _shared_cache()
+    if cache is None or not keys:
+        return {}
+    try:
+        return cache.get_many(keys) or {}
+    except Exception:
+        _logger.warning("the shared cache failed to answer %d keys", len(keys), exc_info=True)
+        return {}
+
+
+def _cache_set(values: dict[str, dict], ttl: int) -> None:
+    """Keeps *values* in the shared cache for *ttl* seconds, if there is one."""
+    cache = _shared_cache()
+    if cache is None or not values:
+        return
+    try:
+        cache.set_many(values, ttl)
+    except Exception:
+        _logger.warning("the shared cache failed to keep %d keys", len(values), exc_info=True)
 
 
 
@@ -1649,6 +1705,20 @@ def _edition_queries(
     With *prefer_provider* the calls start with one per language for that
     provider's printings, in any tier."""
     works = _works_clause([work_olids] if isinstance(work_olids, str) else work_olids)
+    return [
+        (f"{works} {scope}", iso)
+        for scope, iso in _edition_scopes(language, access, media_type, prefer_provider)
+    ]
+
+
+def _edition_scopes(
+    language: Optional[str],
+    access: Optional[str],
+    media_type: Optional[str] = None,
+    prefer_provider: Optional[str] = None,
+) -> list[tuple[str, Optional[str]]]:
+    """The ``(q, lang)`` of each call of ``_edition_queries`` without the
+    works it asks for: what the edition of a work is picked under."""
     tiers = _PRINT_DISABLED_TIERS if access == "print_disabled" else _EDITION_TIERS
     pairs = [(iso, iso_639_1_to_marc(iso)) for iso in parse_languages(canonical_language(language))]
     pairs = [(iso, marc) for iso, marc in pairs if marc] or [(None, None)]
@@ -1662,7 +1732,7 @@ def _edition_queries(
     queries: list[tuple[str, Optional[str]]] = []
     for scope in scopes:
         for iso, marc in pairs:
-            q = f"{works} {scope}"
+            q = scope
             if marc:
                 q = f"{q} edition.language:{marc}"
             if audio:
@@ -1675,6 +1745,15 @@ def _editions_for_query(
     q: str, iso_lang: Optional[str], count: int,
 ) -> dict[str, OpenLibraryDataRecord.EditionDoc]:
     """Each matching work's best edition under one query, by work OLID."""
+    return {
+        olid: OpenLibraryDataRecord.EditionDoc.model_validate(doc)
+        for olid, doc in _edition_docs_for_query(q, iso_lang, count).items()
+    }
+
+
+def _edition_docs_for_query(q: str, iso_lang: Optional[str], count: int) -> dict[str, dict]:
+    """``_editions_for_query`` as Open Library answers it, the edition
+    documents not read yet: what the shared cache keeps."""
     r = _get(
         f"{OpenLibraryDataProvider.BASE_URL}/search.json",
         params={
@@ -1685,12 +1764,45 @@ def _editions_for_query(
             **({"lang": iso_lang} if iso_lang else {}),
         },
     )
-    found: dict[str, OpenLibraryDataRecord.EditionDoc] = {}
+    found: dict[str, dict] = {}
     for doc in r.json().get("docs", []):
         edition_docs = (doc.get("editions") or {}).get("docs") or []
         if doc.get("key") and edition_docs:
-            found[doc["key"].split("/")[-1]] = OpenLibraryDataRecord.EditionDoc.model_validate(edition_docs[0])
+            found[doc["key"].split("/")[-1]] = edition_docs[0]
     return found
+
+
+# How long the shared cache keeps the edition a work lists under one scope
+# (``_edition_scopes``). Which edition Solr picks, and its free copies and
+# sales, change slowly: an hour. A loan's state changes by the minute, so an
+# edition that the Archive lends is kept as long as a service keeps a loan's
+# state. "No edition" does not depend on a loan, so it is kept an hour.
+_EDITIONS_TTL = 60 * 60
+_LENT_EDITIONS_TTL = 90
+
+
+def _editions_cache_key(olid: str, scope: str, iso_lang: Optional[str]) -> str:
+    digest = _hashlib.sha1(f"{scope}|{iso_lang or ''}".encode()).hexdigest()[:16]
+    return f"ol:editions:v1:{olid}:{digest}"
+
+
+def _editions_ttl(edition: Optional[OpenLibraryDataRecord.EditionDoc]) -> int:
+    if edition is not None and any(o.rel == REL_BORROW for o in edition_offers(edition)):
+        return _LENT_EDITIONS_TTL
+    return _EDITIONS_TTL
+
+
+def _kept_edition(entry: object) -> tuple[bool, Optional[OpenLibraryDataRecord.EditionDoc]]:
+    """``(True, edition)`` from a shared cache entry, the edition None for
+    "no edition"; ``(False, None)`` for an entry that cannot be read."""
+    if not isinstance(entry, dict) or "edition" not in entry:
+        return False, None
+    if entry["edition"] is None:
+        return True, None
+    try:
+        return True, OpenLibraryDataRecord.EditionDoc.model_validate(entry["edition"])
+    except Exception:
+        return False, None
 
 
 def editions_of_works(
@@ -1708,16 +1820,56 @@ def editions_of_works(
 
     A call that fails raises; a list silently shorter would read as the
     catalogue's answer.
+
+    With a shared cache (``OpenLibraryDataProvider.CACHE``) the edition of
+    each work under each pair is kept (``_EDITIONS_TTL``), and the calls ask
+    only for the works the cache does not have. A page of works that were
+    listed a short time before makes no call.
     """
     from concurrent.futures import ThreadPoolExecutor
 
     olids = list(dict.fromkeys(work_olids))
     if not olids:
         return {}
-    queries = _edition_queries(olids, language, access, media_type, prefer_provider)
-    with ThreadPoolExecutor(max_workers=min(len(queries), 6)) as pool:
-        answers = list(pool.map(lambda pair: _editions_for_query(*pair, len(olids)), queries))
-    preferred_calls = len(queries) - len(_edition_queries(olids, language, access, media_type))
+    scopes = _edition_scopes(language, access, media_type, prefer_provider)
+    answers: list[dict[str, OpenLibraryDataRecord.EditionDoc]] = [{} for _ in scopes]
+    keys = {
+        (i, olid): _editions_cache_key(olid, scope, iso)
+        for i, (scope, iso) in enumerate(scopes)
+        for olid in olids if _CACHE_KEY_PART.fullmatch(olid)
+    }
+    kept = _cache_get(list(keys.values()))
+    missing: list[list[str]] = [[] for _ in scopes]
+    for i in range(len(scopes)):
+        for olid in olids:
+            known, edition = _kept_edition(kept.get(keys.get((i, olid), "")))
+            if not known:
+                missing[i].append(olid)
+            elif edition is not None:
+                answers[i][olid] = edition
+
+    calls = [(i, asked) for i, asked in enumerate(missing) if asked]
+    if calls:
+        def call(pair: tuple[int, list[str]]) -> dict[str, dict]:
+            i, asked = pair
+            scope, iso = scopes[i]
+            return _edition_docs_for_query(f"{_works_clause(asked)} {scope}", iso, len(asked))
+
+        with ThreadPoolExecutor(max_workers=min(len(calls), 6)) as pool:
+            fetched = list(pool.map(call, calls))
+        to_keep: dict[int, dict[str, dict]] = {}
+        for (i, asked), docs in zip(calls, fetched):
+            for olid in asked:
+                doc = docs.get(olid)
+                edition = OpenLibraryDataRecord.EditionDoc.model_validate(doc) if doc is not None else None
+                if edition is not None:
+                    answers[i][olid] = edition
+                if (i, olid) in keys:
+                    to_keep.setdefault(_editions_ttl(edition), {})[keys[(i, olid)]] = {"edition": doc}
+        for ttl, values in to_keep.items():
+            _cache_set(values, ttl)
+
+    preferred_calls = len(scopes) - len(_edition_scopes(language, access, media_type))
     preferred, rest = answers[:preferred_calls], answers[preferred_calls:]
 
     def listed(olid: str) -> list[OpenLibraryDataRecord.EditionDoc]:
@@ -2394,15 +2546,28 @@ def _latin_name_for_author(olid: str, current_name: str) -> str:
     if olid in _latin_author_cache:
         return _latin_author_cache[olid] or current_name
     try:
-        data = _get(f"{OpenLibraryDataProvider.BASE_URL}/authors/{olid}.json").json()
-        personal = data.get("personal_name")
-        if personal and _is_latin_name(personal):
-            _latin_author_cache[olid] = personal
-            return personal
+        personal = _fetch_latin_personal_name(olid)
     except Exception:
-        pass
-    _latin_author_cache[olid] = None
-    return current_name
+        personal = None
+    _latin_author_cache[olid] = personal
+    return personal or current_name
+
+
+def _fetch_latin_personal_name(olid: str) -> Optional[str]:
+    """The author's ``personal_name`` if it is Latin, else None. Raises when
+    the author record cannot be fetched."""
+    data = _get(f"{OpenLibraryDataProvider.BASE_URL}/authors/{olid}.json").json()
+    personal = data.get("personal_name")
+    return personal if personal and _is_latin_name(personal) else None
+
+
+# How long the shared cache keeps an author's Latin name (or that there is
+# none): an author record changes rarely.
+_LATIN_AUTHOR_TTL = 24 * 60 * 60
+
+
+def _latin_author_key(olid: str) -> Optional[str]:
+    return f"ol:latin_author:v1:{olid}" if _CACHE_KEY_PART.fullmatch(olid) else None
 
 
 class AuthorInfo(typing.NamedTuple):
@@ -2958,12 +3123,33 @@ def _resolve_latin_author_names(records: list[OpenLibraryDataRecord]) -> None:
             for name, key in zip(r.author_name, r.author_key):
                 if not _is_latin_name(name) and key not in _latin_author_cache and key not in olid_to_nonlatin:
                     olid_to_nonlatin[key] = name
+    # The shared cache first: another process (or this one before a restart)
+    # may have fetched them.
+    keys = {olid: key for olid in olid_to_nonlatin if (key := _latin_author_key(olid))}
+    kept = _cache_get(list(keys.values()))
+    for olid, key in keys.items():
+        entry = kept.get(key)
+        if isinstance(entry, dict) and "name" in entry:
+            _latin_author_cache[olid] = entry["name"]
+            del olid_to_nonlatin[olid]
     if olid_to_nonlatin:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from concurrent.futures import ThreadPoolExecutor
+        shared: dict[str, dict] = {}
+
+        def resolve(olid: str) -> None:
+            try:
+                personal = _fetch_latin_personal_name(olid)
+            except Exception:
+                # Not shared: another process may fetch it.
+                _latin_author_cache[olid] = None
+                return
+            _latin_author_cache[olid] = personal
+            if olid in keys:
+                shared[keys[olid]] = {"name": personal}
+
         with ThreadPoolExecutor(max_workers=min(len(olid_to_nonlatin), 4)) as pool:
-            futures = {pool.submit(_latin_name_for_author, olid, name): olid for olid, name in olid_to_nonlatin.items()}
-            for future in as_completed(futures):
-                future.result()
+            list(pool.map(resolve, olid_to_nonlatin))
+        _cache_set(shared, _LATIN_AUTHOR_TTL)
     for record in records:
         if record.author_name and record.author_key:
             resolved = [
@@ -3725,6 +3911,8 @@ class OpenLibraryDataProvider(DataProvider):
     TITLE: str = "OpenLibrary.org OPDS Service"
     SEARCH_URL: str = "/opds/search{?query}"
     USER_AGENT: str = DEFAULT_USER_AGENT
+    # A cache the service's processes share (``SharedCache``), or None.
+    CACHE: Optional[SharedCache] = None
 
     @classmethod
     def bookshelf_link(cls, host="https://archive.org"):
