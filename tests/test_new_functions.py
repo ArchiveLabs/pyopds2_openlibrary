@@ -317,6 +317,22 @@ class TestLibriVoxSupport:
         
         assert record.type == "http://schema.org/Book"
 
+    def test_record_whose_edition_is_an_archive_recording_has_audiobook_type(self):
+        """The surfaced edition's Archive copy sits in an audio collection."""
+        record = OpenLibraryDataRecord.model_validate({
+            "key": "/works/OL41059W",
+            "title": "The Tell-Tale Heart",
+            "editions": {
+                "docs": [{
+                    "key": "/books/OL33016994M",
+                    "ia": ["Le-Coeur-revelateur"],
+                    "ia_collection": ["audio_foreign", "livre_audio"],
+                    "providers": [],
+                }]
+            }
+        })
+        assert record.type == "http://schema.org/Audiobook"
+
     def test_librivox_fallback_link_added_when_no_audio_links(self):
         """Fallback LibriVox link added when no audio links exist."""
         record = OpenLibraryDataRecord.model_validate({

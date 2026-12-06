@@ -429,6 +429,10 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
         providers: Optional[list["OpenLibraryDataRecord.EditionProvider"]] = None
         publish_year: Optional[list[int]] = None
         opds_acquisitions: Optional[list["OpenLibraryDataRecord.EditionAcquisition"]] = None
+        # The Archive collections the printing's ``ia`` items sit in: the
+        # only sign Open Library gives that an Archive copy is a recording
+        # when no acquisition row says audio (``archive_copy_is_audio``).
+        ia_collection: Optional[list[str]] = None
 
     class EditionsResultSet(BaseModel):
         numFound: Optional[int] = None
@@ -480,6 +484,8 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
         # ``id_librivox`` flag: a work can have a LibriVox recording on one
         # edition while the edition we are returning is an ebook (epub/pdf).
         edition = self.editions.docs[0] if self.editions and self.editions.docs else None
+        if edition and archive_copy_is_audio(edition):
+            return "http://schema.org/Audiobook"
         if edition and edition.providers:
             has_audio = any(p.format == "audio" for p in edition.providers)
             has_ebook = any(p.format in _DOWNLOADABLE_FORMATS for p in edition.providers)
@@ -1311,8 +1317,22 @@ def edition_offer(edition: OpenLibraryDataRecord.EditionDoc) -> Optional[Edition
     return offers[0] if offers else None
 
 
+def archive_copy_is_audio(edition: OpenLibraryDataRecord.EditionDoc) -> bool:
+    """Whether the printing's Archive copy is a recording: one of its items
+    sits in an audio collection (``audio_foreign``, ``librivoxaudio``,
+    ``internetarchiveaudiobooks``). Open Library records some recordings
+    with no audio acquisition row and no provider, only the ``ia`` item, and
+    the Archive's document for it is an audiobook (``Le-Coeur-revelateur``,
+    OL33016994M). A scan of an audio CD's box sits in the book collections,
+    so its ``format`` ("Audio CD") does not decide it."""
+    return bool(edition.ia) and any("audio" in c.lower() for c in edition.ia_collection or [])
+
+
 def edition_type(edition: OpenLibraryDataRecord.EditionDoc) -> str:
-    """schema.org Audiobook when any of the edition's offers is audio, else Book."""
+    """schema.org Audiobook when any of the edition's offers is audio, or its
+    Archive copy is a recording, else Book."""
+    if archive_copy_is_audio(edition):
+        return "http://schema.org/Audiobook"
     for row in edition.opds_acquisitions or []:
         if row.type and (row.type.startswith("audio/") or row.type in _AUDIOBOOK_TYPES):
             return "http://schema.org/Audiobook"
@@ -1965,7 +1985,7 @@ def list_editions(
 
 _WORK_EDITIONS_FIELDS = (
     "key", "title", "subtitle", "cover_i", "cover_width", "cover_height",
-    "ebook_access", "language", "ia", "publish_year",
+    "ebook_access", "language", "ia", "ia_collection", "publish_year",
     "author_name", "author_key", "id_librivox", "availability", "acquisitions",
 )
 
@@ -2339,7 +2359,7 @@ def work_editions(
         edition = OpenLibraryDataRecord.EditionDoc.model_validate({
             **{k: v for k, v in doc.items() if k in (
                 "key", "title", "subtitle", "cover_i", "cover_width", "cover_height",
-                "ebook_access", "language", "ia", "publish_year",
+                "ebook_access", "language", "ia", "ia_collection", "publish_year",
             )},
             **({"availability": {"status": status}} if status in _AVAILABILITY_STATUSES else {}),
             # A recording says so as Open Library's providers do, so that the
@@ -3469,7 +3489,7 @@ def _resolve_preferred_edition(
 _EDITION_RESOLVE_FIELDS = [
     "key", "title", "subtitle", "description", "cover_i", "cover_width", "cover_height",
     "ebook_access", "language", "ia", "availability", "providers", "publish_year",
-    "editions.opds_acquisitions",
+    "editions.opds_acquisitions", "ia_collection",
 ]
 
 
@@ -3919,6 +3939,10 @@ _SEARCH_FIELDS = [
     # Dotted on purpose: a price belongs to a printing, and OL serves the
     # field for editions only.
     "editions.opds_acquisitions",
+    # Undotted: beside ``editions.opds_acquisitions`` a second dotted field
+    # makes ``search.json`` answer 500 (measured 2026-12-06). Only the
+    # edition's is read; the work's is every printing's.
+    "ia_collection",
 ]
 
 

@@ -170,6 +170,25 @@ class TestHint:
                            opds_acquisitions=[_acq(OA, provider_name="ia", type="audio/mpeg")])
         assert openlibrary.edition_hint(edition, None, openlibrary.edition_offer(edition))["@type"] == "http://schema.org/Audiobook"
 
+    def test_an_archive_recording_with_no_audio_row_is_an_audiobook(self):
+        # OL33016994M: Open Library records the recording with its ``ia``
+        # item alone, and only the item's collections say it is audio.
+        edition = _edition(key="/books/OL33016994M", ia=["Le-Coeur-revelateur"], ebook_access="public",
+                           ia_collection=["audio_foreign", "livre_audio"], opds_acquisitions=[], providers=[])
+        hint = openlibrary.edition_hint(edition, None, openlibrary.edition_offer(edition))
+        assert hint["@type"] == "http://schema.org/Audiobook"
+        assert hint["offer"] == {"rel": OA}
+
+    def test_a_scan_in_the_book_collections_stays_a_book(self):
+        # An audio CD's box, scanned: ``format`` says "Audio CD", the item is a book.
+        edition = _edition(key="/books/OL6M", ia=["isbn_9780974571720"], ebook_access="printdisabled",
+                           format=["Audio CD"], ia_collection=["internetarchivebooks", "printdisabled"])
+        assert openlibrary.edition_type(edition) == "http://schema.org/Book"
+
+    def test_audio_collections_without_an_archive_item_say_nothing(self):
+        edition = _edition(key="/books/OL7M", ia_collection=["librivoxaudio"])
+        assert openlibrary.edition_type(edition) == "http://schema.org/Book"
+
     def test_better_world_books_is_named_as_open_library_spells_it(self):
         assert openlibrary.distributor_name("betterworldbooks") == "Better World Books"
 
@@ -1019,6 +1038,15 @@ class TestWorkEditionsFeed:
         assert offers[1]["properties"]["edition"]["distributor"] == "Better World Books"
         assert publication["metadata"]["title"] == "Edition OL1M"
         assert publication["metadata"]["author"][0]["name"] == "Jane Austen"
+
+    def test_a_recording_known_by_its_archive_collections_is_listed_as_an_audiobook(self):
+        docs = [self._doc("OL33016994M", access="public", ia="Le-Coeur-revelateur", language=("fre",),
+                          ia_collection=["audio_foreign", "livre_audio"])]
+        listed, get = self._run(docs, language="fr")
+        assert "ia_collection" in get.call_args.kwargs["params"]["fields"].split(",")
+        publication = listed[0].model_dump(by_alias=True)
+        assert publication["metadata"]["@type"] == "http://schema.org/Audiobook"
+        assert self._offers(listed[0])[0].properties["edition"]["@type"] == "http://schema.org/Audiobook"
 
     def test_a_free_printing_the_archive_does_not_hold_points_at_its_document(self):
         rows = [
