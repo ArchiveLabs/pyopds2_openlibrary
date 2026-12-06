@@ -148,7 +148,7 @@ def _availability_query(query: str, mode: str) -> tuple[str, str]:
         searched = _public_domain_mode(mode)
         if searched is None:
             # Both clauses: no book is both.
-            return f"{stripped} {_mode_ebook_access_clause(mode)} ebook_access:public".strip(), mode
+            return f"{stripped} {_mode_ebook_access_clause(mode, public=False)} ebook_access:public".strip(), mode
         mode = searched
     return f"{stripped} {_mode_ebook_access_clause(mode)}".strip(), mode
 
@@ -3230,17 +3230,24 @@ def _parse_price_amount(price: str) -> Optional[float]:
 
 
 def _has_buyable_provider(record: OpenLibraryDataRecord) -> bool:
-    """Check if a record has at least one provider with a non-zero price."""
+    """Whether the record's edition is for sale at a price above nothing:
+    a provider with a price, or a sale among the offers its card lists
+    (``edition_offers``), which is where a harvested price is. Vanishing
+    Culture's $1.01 at Better World Books is a harvested row only, and Buy
+    missed it while its card showed the price."""
     edition = record.editions.docs[0] if record.editions and record.editions.docs else None
-    if not edition or not edition.providers:
+    if not edition:
         return False
-    for p in edition.providers:
+    for p in edition.providers or []:
         if not p.price:
             continue
         amount = _parse_price_amount(p.price)
         if amount is not None and amount > 0:
             return True
-    return False
+    return any(
+        offer.rel == REL_BUY and offer.price is not None and offer.price["value"] > 0
+        for offer in edition_offers(edition)
+    )
 
 
 def _get_edition_ebook_access(record: OpenLibraryDataRecord) -> Optional[str]:
@@ -3268,16 +3275,18 @@ _EBOOK_MODE_ALLOWED: dict[str, frozenset[str]] = {
 
 
 # The edition-level ebook_access values each availability mode's Solr clause
-# admits. 'buyable' admits what 'ebooks' does; its real test is client-side.
+# admits. 'buyable' admits every servable value: a book the Archive gives
+# away may be sold too (Vanishing Culture, free at the Archive and $1.01 at
+# Better World Books), and its real test is client-side.
 _MODE_ACCESS_VALUES: dict[str, tuple[str, ...]] = {
     "ebooks":         ("borrowable", "printdisabled"),
     "print_disabled": ("printdisabled",),
     "open_access":    ("public",),
-    "buyable":        ("borrowable", "printdisabled"),
+    "buyable":        ("borrowable", "printdisabled", "public"),
 }
 
 
-def _mode_ebook_access_clause(mode: str) -> str:
+def _mode_ebook_access_clause(mode: str, public: bool = True) -> str:
     """Return the Solr ``ebook_access`` clause for an availability *mode*.
 
     *mode* may be a list (``"ebooks,open_access"``): the clause admits what
@@ -3295,6 +3304,10 @@ def _mode_ebook_access_clause(mode: str) -> str:
     actual ebook). Without this, an unfiltered query returns ``no_ebook``
     print-only works that ``_has_acquisition_options`` then silently drops,
     leaving an empty feed with an inflated ``numFound`` total.
+
+    Without *public* the clause leaves ``public`` out: a public domain query
+    in a mode that admits none of its books (``_availability_query``), where
+    Buy must still find none, though it admits public books elsewhere.
     """
     modes = parse_modes(mode)
     if not modes:
@@ -3303,7 +3316,7 @@ def _mode_ebook_access_clause(mode: str) -> str:
     values: list[str] = []
     for m in modes:
         for value in _MODE_ACCESS_VALUES[m]:
-            if value not in values:
+            if value not in values and (public or value != "public"):
                 values.append(value)
     # The servable values in the order the single-mode clauses always spelled
     # them, so a list's clause and a single mode's never differ in spelling.
@@ -4806,10 +4819,10 @@ class OpenLibraryDataProvider(DataProvider):
                     * 'open_access': filter to open-access/public ebooks
                       (``ebook_access:public``), then hide records without
                       acquisition options.
-                    * 'buyable': filter to records with ebook access
-                      (``ebook_access:[printdisabled TO *]``), then hide
-                      records without acquisition options and keep only
-                      those that have at least one non-free provider.
+                    * 'buyable': filter to records with any ebook access,
+                      public included, then hide records without
+                      acquisition options and keep only those whose edition
+                      is for sale at a price (``_has_buyable_provider``).
             language: Comma-separated ISO 639-1 codes, the preferred one
                 first (e.g. ``"en"`` or ``"en,fr"``), or ``None`` to return
                 results in all languages without any language filter.  When

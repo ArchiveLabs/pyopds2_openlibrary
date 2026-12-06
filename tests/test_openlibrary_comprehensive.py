@@ -971,6 +971,44 @@ class TestFilterHelpers:
         )
         assert _has_buyable_provider(record) is False
 
+    @staticmethod
+    def _record_with_acquisitions(*rows: dict) -> OpenLibraryDataRecord:
+        return _record(
+            key="/works/OL1W",
+            title="Book",
+            editions={"docs": [{
+                "key": "/books/OL1M", "title": "Ed", "ia": ["book-2026"], "ebook_access": "public",
+                "providers": [], "opds_acquisitions": list(rows),
+            }]},
+        )
+
+    _IA_ROW = {
+        "rel": "http://opds-spec.org/acquisition/open-access",
+        "href": "https://archive.org/download/book-2026/book-2026.epub",
+        "type": "application/epub+zip", "provider_name": "ia",
+    }
+
+    @staticmethod
+    def _sale_row(value: float) -> dict:
+        return {
+            "rel": "http://opds-spec.org/acquisition/buy",
+            "href": "https://www.betterworldbooks.com/purchase/9798995425007",
+            "type": "text/html", "provider_name": "betterworldbooks",
+            "properties": {"price": {"value": value, "currency": "USD"}},
+        }
+
+    def test_has_buyable_provider_reads_a_harvested_sale(self):
+        # Vanishing Culture: free at the Archive, $1.01 at Better World
+        # Books, and the price only in ``opds_acquisitions``.
+        record = self._record_with_acquisitions(self._IA_ROW, self._sale_row(1.01))
+        assert _has_buyable_provider(record) is True
+
+    def test_has_buyable_provider_harvested_sale_at_nothing_false(self):
+        assert _has_buyable_provider(self._record_with_acquisitions(self._IA_ROW, self._sale_row(0))) is False
+
+    def test_has_buyable_provider_free_alone_false(self):
+        assert _has_buyable_provider(self._record_with_acquisitions(self._IA_ROW)) is False
+
     @pytest.mark.parametrize(
         "value,rank",
         [
@@ -1673,6 +1711,16 @@ class TestSearch:
         mock_get.get.return_value = response
         result = OpenLibraryDataProvider.search("cats", facets={"mode": "buyable"})
         assert result.total == len(result.records) == 1
+
+    @patch("pyopds2_openlibrary._get_http_client")
+    def test_mode_buyable_asks_for_public_books_too(self, mock_get_client):
+        # A book the Archive gives away may be sold too; the sale is the test.
+        mock_get = MagicMock()
+        mock_get_client.return_value = mock_get
+        mock_get.get.return_value.json.return_value = {"numFound": 0, "docs": []}
+        OpenLibraryDataProvider.search("cats", facets={"mode": "buyable"})
+        q = mock_get.get.call_args.kwargs["params"]["q"]
+        assert "ebook_access:(borrowable OR printdisabled OR public)" in q
 
     @patch("pyopds2_openlibrary._get_http_client")
     def test_mode_everything_no_ebook_filter(self, mock_get_client):
