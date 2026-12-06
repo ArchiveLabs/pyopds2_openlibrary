@@ -139,14 +139,19 @@ class TestNonFiction:
         ):
             assert all(s.endswith(f" AND {NOT_FICTION})") for s in category(code)["sources"]), code
 
-    def test_poetry_and_theater_are_literary_forms_and_keep_fiction(self):
-        assert subcategory("arts", "poetry")["sources"] == ['subject_key:"poetry"']
+    def test_theater_is_a_literary_form_and_keeps_fiction(self):
         assert subcategory("arts", "theater")["sources"] == [
             '(subject_key:("plays" OR "theater" OR "english_drama" OR "american_drama")'
             f' OR (subject_key:"drama" AND {NOT_FICTION}))'
         ]
         assert subcategory("arts", "music")["sources"][0].endswith(f" AND {NOT_FICTION})")
         assert category("arts")["sources"][-1] == f'(subject_key:"sculpture" AND {NOT_FICTION})'
+
+    def test_poetry_leaves_out_the_books_tagged_fiction(self):
+        [row] = subcategory("arts", "poetry")["sources"]
+        assert row == f'(subject_key:"poetry" AND {NOT_FICTION})'
+        assert clause_matches(row, {"poetry"}, set())
+        assert not clause_matches(row, {"poetry", "fiction"}, set())
 
     def test_theater_takes_drama_only_from_books_not_tagged_fiction(self):
         [row] = subcategory("arts", "theater")["sources"]
@@ -189,8 +194,8 @@ class TestNonFiction:
     def test_an_interest_of_a_non_fiction_category_leaves_out_fiction_too(self):
         assert all(NOT_FICTION in s for s in reading_interest("science")["sources"])
         arts = reading_interest("arts")["sources"]
-        # All but Poetry and Theater.
-        assert sum(s.endswith(f" AND {NOT_FICTION})") for s in arts) == len(arts) - 2
+        # All but Theater.
+        assert sum(s.endswith(f" AND {NOT_FICTION})") for s in arts) == len(arts) - 1
 
     def test_the_fiction_keys_a_row_leaves_out_do_not_name_the_category(self):
         assert "fiction" not in category("history")["keys"]

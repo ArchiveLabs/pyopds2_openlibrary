@@ -12,7 +12,7 @@ Each row is a complete Solr clause as the design gives it, conditions and
 all (``subject_key:("biography" AND "history")``): it is never taken apart,
 only joined to the others with OR. In a non-fiction category, each row
 also leaves out the books tagged as fiction (``NOT_FICTION``), except the
-rows of a literary form (Poetry and Theater under Arts). In a fiction
+row of a literary form (Theater under Arts). In a fiction
 genre, each row leaves out the life stories (``NOT_LIFE_STORY``), except
 True crime. The availability and language filters are added after, to the
 whole, by the code that searches.
@@ -37,12 +37,14 @@ NOT_FICTION = (
 )
 
 # The categories whose rows leave out fiction, and in them the rows of a
-# literary form, which do not.
+# literary form, which do not. Poetry is not one: novels carry "poetry"
+# from some of their editions (Robinson Crusoe, Rasselas), so the row
+# leaves out fiction. Some epics tagged as fiction (the Aeneid) go out too.
 _NON_FICTION = {
     "biography", "history", "philosophy-and-religion", "arts", "health-and-self-help",
     "food-and-lifestyle", "business", "politics-and-law", "science-and-learning",
 }
-_LITERARY_FORMS = {("arts", "poetry"), ("arts", "theater")}
+_LITERARY_FORMS = {("arts", "theater")}
 
 # What a row of a fiction genre leaves out. A popular work has the subjects
 # of all its editions, the wrong ones too: La Nuit has "Fiction, fantasy,
