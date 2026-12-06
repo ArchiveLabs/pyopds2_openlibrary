@@ -505,6 +505,27 @@ class TestEditionsOfAFeedPage:
         assert "composing the editions" in caplog.text
 
     @pytest.mark.lists_editions
+    def test_a_failed_composition_is_said_on_the_cards_self_link(self):
+        record = OpenLibraryDataRecord.model_validate(_work_doc())
+        with patch.object(openlibrary, "editions_of_works", side_effect=RuntimeError("500")):
+            openlibrary.list_editions([record], "en", None)
+        self_link = next(l for l in record.to_publication().links if l.rel == "self")
+        assert self_link.properties == {"editions": "surfaced"}
+
+    @pytest.mark.lists_editions
+    def test_a_composed_card_and_a_work_page_say_nothing_on_the_self_link(self):
+        record = OpenLibraryDataRecord.model_validate(_work_doc())
+        loan = _edition(key="/books/OL1M", ebook_access="borrowable", ia=["howls"], language=["eng"])
+        with patch.object(openlibrary, "editions_of_works", return_value={"OL60149W": [loan]}):
+            openlibrary.list_editions([record], "en", None)
+        composed = next(l for l in record.to_publication().links if l.rel == "self")
+        assert not composed.properties
+        failed = OpenLibraryDataRecord.model_validate(_work_doc())
+        failed.editions_surfaced = True
+        page = next(l for l in failed.to_work_publication([loan], "en").links if l.rel == "self")
+        assert not page.properties
+
+    @pytest.mark.lists_editions
     def test_search_lists_its_cards_editions_but_an_edition_lookup_does_not(self):
         answer = type("R", (), {})()
         answer.json = lambda: {"docs": [_work_doc()], "numFound": 1}

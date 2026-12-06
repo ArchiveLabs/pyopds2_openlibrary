@@ -463,6 +463,11 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
     # feed composed them (``list_editions``), so a card carries the same
     # alternates as the page it opens. Not a Solr field, never serialised.
     listed_editions: Optional[list["OpenLibraryDataRecord.EditionDoc"]] = Field(None, exclude=True)
+    # Whether the feed tried to compose them and failed (``list_editions``):
+    # the card then says so on its self link (``EDITIONS_SURFACED``), since
+    # its one alternate would otherwise read as a work with one edition.
+    # Not a Solr field, never serialised.
+    editions_surfaced: bool = Field(False, exclude=True)
     # Where the search found this record among its results, before the ones
     # that can be had now were put first (``put_available_first``): the order
     # to go back to when the loans' states are read again. Not a Solr field,
@@ -790,6 +795,7 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
         *pinned* the first edition leads although another ranks better: it
         was asked for by name.
         """
+        surfaced = editions is None and self.listed_editions is None and self.editions_surfaced
         if editions is None:
             editions = self.listed_editions or (
                 rank_editions(list(self.editions.docs)) if self.editions and self.editions.docs else []
@@ -800,7 +806,10 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
             media_type = self.request_media_type
         lead = edition_olid(editions[0]) if editions else None
         links: list[Link] = [
-            Link(rel="self", href=self.work_self_href(language, lead, media_type), type=PUBLICATION_TYPE),
+            Link(
+                rel="self", href=self.work_self_href(language, lead, media_type), type=PUBLICATION_TYPE,
+                **({"properties": {"editions": EDITIONS_SURFACED}} if surfaced else {}),
+            ),
             Link(rel="alternate", href=f"{OpenLibraryDataProvider.BASE_URL}{self.key}", type="text/html"),
             Link(rel="alternate", href=f"{OpenLibraryDataProvider.BASE_URL}{self.key}.json", type="application/json"),
         ]
@@ -1924,13 +1933,18 @@ def list_editions(
     how many editions the page will show.
 
     A failure leaves the cards with the edition the search surfaced, and is
-    logged: the feed is still worth serving, only its cards say less.
+    logged: the feed is still worth serving, only its cards say less. Each
+    such card says so on its self link (``EDITIONS_SURFACED``), so a client
+    asks the work's own document for its editions and does not take the one
+    alternate for the whole list.
     """
     olids = [r.work_olid() for r in records if (r.key or "").startswith("/works/")]
     try:
         listed = editions_of_works(olids, language, access, media_type, prefer_provider)
     except Exception:
         _logger.warning("composing the editions of a feed's works failed; cards keep their surfaced edition", exc_info=True)
+        for record in records:
+            record.editions_surfaced = True
         return
     for record in records:
         editions = listed.get(record.work_olid())
@@ -3558,6 +3572,10 @@ REL_ALL: str = "https://openlibrary.org/opds/rel/all"
 # A work's link to every edition of it a reader can have, as a feed of its
 # own (``work_editions``): the work lists only the best few.
 REL_EDITIONS: str = "https://openlibrary.org/opds/rel/editions"
+# ``properties.editions`` on a card's self link when the feed could not
+# compose the work's editions: its alternates are only the edition the search
+# surfaced, and the work's own document lists the rest.
+EDITIONS_SURFACED: str = "surfaced"
 
 
 def _set_facet_rel(link: dict, rel: str, active: bool) -> None:
