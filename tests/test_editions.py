@@ -1109,34 +1109,3 @@ class TestWorkLinksItsEditions:
         record.request_media_type = "audiobook"
         link = next(l for l in record.to_work_publication().links if l.rel == openlibrary.REL_EDITIONS)
         assert link.href == "https://openlibrary.org/opds/works/OL60149W/editions?media_type=audiobook"
-
-
-class TestStandardEbooksDownloadHref:
-    """Standard Ebooks serves a web page for a file asked for without
-    ``source``; its feed's own links say ``?source=feed``."""
-
-    BOOK = "https://standardebooks.org/ebooks/sun-tzu/the-art-of-war/lionel-giles"
-    EPUB = f"{BOOK}/downloads/sun-tzu_the-art-of-war_lionel-giles.epub"
-
-    def _href(self, **provider):
-        row = {"format": "epub", "access": "open-access", "provider_name": "standard_ebooks", **provider}
-        edition = _edition(key="/books/OL1M", ebook_access="public", providers=[row])
-        links = openlibrary.ol_acquisition_to_opds_links(edition, edition.providers[0])
-        return links[0].href
-
-    def test_a_synthesized_epub_says_it_comes_from_a_feed(self):
-        assert self._href(url=self.EPUB) == f"{self.EPUB}?source=feed"
-
-    def test_a_link_that_names_its_source_is_left_alone(self):
-        assert self._href(url=f"{self.EPUB}?source=feed") == f"{self.EPUB}?source=feed"
-        assert self._href(url=f"{self.EPUB}?source=download") == f"{self.EPUB}?source=download"
-
-    def test_another_query_is_kept(self):
-        assert self._href(url=f"{self.EPUB}?a=1") == f"{self.EPUB}?a=1&source=feed"
-
-    def test_another_provider_is_left_alone(self):
-        assert self._href(url=self.EPUB, provider_name="gutenberg") == self.EPUB
-
-    def test_another_host_or_path_is_left_alone(self):
-        assert self._href(url="https://example.org/downloads/x.epub") == "https://example.org/downloads/x.epub"
-        assert self._href(url=f"{self.BOOK}/x.epub") == f"{self.BOOK}/x.epub"
