@@ -371,10 +371,11 @@ class TestOpenLibraryDataRecord:
 
         images = record_with_cover.images()
         assert images is not None
-        assert len(images) == 1
-        # Verify cover URL structure
-        assert images[0].href.startswith("https://covers.openlibrary.org/")
-        assert "8739161" in images[0].href
+        # Where the archive keeps it, then the covers server's address.
+        assert len(images) == 2
+        assert images[0].href.startswith("https://archive.org/download/")
+        assert images[1].href.startswith("https://covers.openlibrary.org/")
+        assert all("8739161" in image.href for image in images)
 
         # Record without cover
         record_without_cover = OpenLibraryDataRecord(

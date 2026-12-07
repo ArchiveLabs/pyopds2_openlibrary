@@ -362,6 +362,54 @@ def _fit_cover_size(
     return x, y
 
 
+# The covers the Internet Archive keeps in zips of ten thousand, which
+# ``covers.openlibrary.org`` answers with a redirect to
+# ``archive.org/download/<item>/<zip>/<file>``: ``l_covers_0012`` holds
+# ``l_covers_0012_62.zip``, which holds ``0012622149-L.jpg``. The address is
+# the cover's id and nothing else, so a feed can name it and spare the
+# reader's device that redirect.
+#
+# Only where the layout is this regular: the covers before 8,000,000 are in
+# older items named otherwise, and those from ``_ARCHIVED_COVERS_END`` on were
+# still on the covers server on 2026-12-07 (move it up as the archive takes
+# more; one left behind only costs the redirect again).
+_ARCHIVED_COVERS_START = 8_000_000
+_ARCHIVED_COVERS_END = 15_360_000
+
+
+def archived_cover_href(cover_id: int, size: str = "L") -> Optional[str]:
+    """Where the Internet Archive keeps a cover, or ``None`` for one whose
+    address its id does not say.
+
+    A few covers inside the range were never put in their zip (those around
+    14,625,000 answered 503 there on 2026-12-07), so this is never a
+    publication's only cover: ``cover_links`` lists the covers server's
+    address behind it.
+    """
+    if not _ARCHIVED_COVERS_START <= cover_id < _ARCHIVED_COVERS_END:
+        return None
+    item = f"{size.lower()}_covers_{cover_id // 1_000_000:04d}"
+    batch = f"{item}_{cover_id // 10_000 % 100:02d}"
+    return f"https://archive.org/download/{item}/{batch}.zip/{cover_id:010d}-{size}.jpg"
+
+
+def cover_links(cover_id: int, width: Optional[int], height: Optional[int]) -> List[Link]:
+    """A book's cover as a publication's ``images``: the ``-L`` rendition
+    where the Internet Archive keeps it, when the id says where, and then at
+    the covers server, which a client asks when the first does not answer.
+
+    OPDS 2.0 §2.3: ``width``/``height`` describe the linked resource, so they
+    are the size of the ``-L`` rendition, not of the Solr original.
+    """
+    size = _fit_cover_size(width, height)
+    dimensions = {"width": size[0], "height": size[1]} if size else {}
+    hrefs = [archived_cover_href(cover_id), f"https://covers.openlibrary.org/b/id/{cover_id}-L.jpg"]
+    return [
+        Link(href=href, type="image/jpeg", rel="cover", **dimensions)
+        for href in hrefs if href
+    ]
+
+
 class BookSharedDoc(BaseModel):
     """Fields shared between OpenLibrary works and editions."""
     key: Optional[str] = None
@@ -573,18 +621,7 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
         book = edition or self
         if not book.cover_i:
             return None
-        # OPDS 2.0 §2.3: ``width``/``height`` describe the linked resource, so
-        # report the size of the ``-L`` rendition, not the Solr original.
-        size = _fit_cover_size(book.cover_width, book.cover_height)
-        dimensions = {"width": size[0], "height": size[1]} if size else {}
-        return [
-            Link(
-                href=f"https://covers.openlibrary.org/b/id/{book.cover_i}-L.jpg",
-                type="image/jpeg",
-                rel="cover",
-                **dimensions,
-            ),
-        ]
+        return cover_links(book.cover_i, book.cover_width, book.cover_height)
 
     def _authors(self, language: Optional[str] = None) -> Optional[List[Contributor]]:
         """The work's authors, each linked to their Open Library page and
@@ -841,9 +878,7 @@ class OpenLibraryDataRecord(BookSharedDoc, DataProviderRecord):
         """The cover of the first edition that has one, else the work's."""
         for book in [*editions, self]:
             if book.cover_i:
-                size = _fit_cover_size(book.cover_width, book.cover_height)
-                dimensions = {"width": size[0], "height": size[1]} if size else {}
-                return [Link(href=f"https://covers.openlibrary.org/b/id/{book.cover_i}-L.jpg", type="image/jpeg", rel="cover", **dimensions)]
+                return cover_links(book.cover_i, book.cover_width, book.cover_height)
         return None
 
 

@@ -504,6 +504,32 @@ class TestImages:
     def test_no_cover_returns_none(self):
         assert _record(key="/works/OL1W", title="Book").images() is None
 
+    def test_a_cover_the_archive_keeps_leads_with_its_address_there(self):
+        links = _record(
+            key="/works/OL1W", title="Book", cover_i=12622149, cover_width=1000, cover_height=1500,
+        ).images()
+        assert [link.href for link in links] == [
+            "https://archive.org/download/l_covers_0012/l_covers_0012_62.zip/0012622149-L.jpg",
+            "https://covers.openlibrary.org/b/id/12622149-L.jpg",
+        ]
+        assert [(link.rel, link.width, link.height) for link in links] == [("cover", 333, 500)] * 2
+
+    def test_the_archive_address_is_the_id_in_its_million_and_its_ten_thousand(self):
+        from pyopds2_openlibrary import archived_cover_href
+        assert archived_cover_href(8000000) == (
+            "https://archive.org/download/l_covers_0008/l_covers_0008_00.zip/0008000000-L.jpg"
+        )
+        assert archived_cover_href(8231856, "M") == (
+            "https://archive.org/download/m_covers_0008/m_covers_0008_23.zip/0008231856-M.jpg"
+        )
+
+    def test_a_cover_outside_the_regular_zips_has_the_covers_server_alone(self):
+        from pyopds2_openlibrary import _ARCHIVED_COVERS_END, archived_cover_href
+        for cover_id in (123, 7999999, _ARCHIVED_COVERS_END, 20000000):
+            assert archived_cover_href(cover_id) is None
+            links = _record(key="/works/OL1W", title="Book", cover_i=cover_id).images()
+            assert [link.href for link in links] == [f"https://covers.openlibrary.org/b/id/{cover_id}-L.jpg"]
+
     def test_edition_cover_preferred_over_work_cover(self):
         links = _record(
             key="/works/OL1W",
