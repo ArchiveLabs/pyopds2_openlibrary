@@ -14,7 +14,9 @@ only joined to the others with OR. In a non-fiction category, each row
 also leaves out the books tagged as fiction (``NOT_FICTION``), except the
 row of a literary form (Theater under Arts). In a fiction
 genre, each row leaves out the life stories (``NOT_LIFE_STORY``), except
-True crime. The availability and language filters are added after, to the
+True crime. In Fiction, each row also leaves out the books of the other
+fiction genres and the children's books (``NOT_OTHER_GENRES``), except the
+classics. The availability and language filters are added after, to the
 whole, by the code that searches.
 """
 
@@ -48,8 +50,9 @@ _LITERARY_FORMS = {("arts", "theater")}
 
 # What a row of a fiction genre leaves out. A popular work has the subjects
 # of all its editions, the wrong ones too: La Nuit has "Fiction, fantasy,
-# general", and The Glass Castle a science fiction key.
-NOT_LIFE_STORY = 'NOT subject_key:("personal_narratives" OR "autobiography")'
+# general", The Glass Castle a science fiction key, and In Cold Blood
+# "Romance".
+NOT_LIFE_STORY = 'NOT subject_key:("personal_narratives" OR "autobiography" OR "true_crime")'
 
 # The fiction genres whose rows leave out the life stories, and in them the
 # rows that do not.
@@ -57,13 +60,45 @@ _FICTION_GENRES = {"crime-and-thrillers", "romance", "fantasy", "sci-fi", "ficti
 _TRUE_STORIES = {("crime-and-thrillers", "true-crime")}
 
 
-# The keys that make the bare history key a "Business -- History" or
-# "Self-help -- History" heading, not a history book (Stocks for the Long
-# Run, The Richest Man in Babylon, Diffusion of Innovations).
+# The keys that make the bare history key a "Business -- History",
+# "Philosophy -- History" or "Science -- History" heading, not a history
+# book (Stocks for the Long Run, Nicomachean Ethics, The Disappearing
+# Spoon): the keys of Business, Philosophy and religion, Arts, Health and
+# self-help, and Science and learning. Also the keys of a biography (Che,
+# Autobiography of Malcolm X) and of a children's book (Maserati, Full
+# Throttle), which have categories of their own.
 _NOT_HISTORY = (
-    "accounting", "business", "business__economics", "business__economics__finance", "commerce",
-    "economics", "entrepreneurship", "finance", "investments", "management", "marketing",
-    "personal_finance", "self-help", "self-help_techniques", "success", "success_in_business",
+    "accounting", "american_drama", "architecture", "art", "art__art_instruction", "astronomy",
+    "autobiography", "biographies", "biography", "biography__autobiography", "biology", "buddhism",
+    "business", "business__economics", "business__economics__finance", "chemistry", "christianity",
+    "commerce", "computer_science", "dance", "design", "drama", "drawing", "ecology", "economics",
+    "engineering", "english_drama", "entrepreneurship", "ethics", "exercise", "fashion", "film",
+    "finance", "foreign_language_study", "geology", "graphic_design", "health", "hinduism",
+    "history_of_art__art__design_styles", "investments", "islam", "judaism", "juvenile_literature",
+    "juvenile_nonfiction", "language_and_languages", "linguistics", "logic", "management",
+    "marketing", "mathematics", "medicine", "mental_health", "motion_pictures", "music",
+    "music_theory", "natural_history", "nutrition", "painting__paintings", "parenting",
+    "personal_finance", "philosophy", "photography", "physical_fitness", "physics", "plays",
+    "poetry", "programming", "psychology", "religion", "sculpture", "self-help",
+    "self-help_techniques", "spirituality", "success", "success_in_business", "technology",
+    "theater", "theology",
+)
+
+# The fantasy and the science fiction keys. Open Library splits "Fantasy and
+# science fiction" into both, so a fantasy novel carries a general science
+# fiction key (The Amber Spyglass, Small Gods), and a science fiction novel
+# a general fantasy key (The War of the Worlds). In Sci-fi, the general keys
+# count only on a book without a fantasy key. In Fantasy, the general keys
+# count only on a book without a specific science fiction key. So a book
+# with only the general keys of both is in Fantasy.
+_FANTASY = (
+    "fantasy", "fantasy_fiction", "fiction_fantasy_epic", "fiction_fantasy_general",
+    "fiction_fantasy_historical", "fiction_fantasy_urban", "fiction_romance_fantasy",
+)
+_SCIENCE_FICTION = (
+    "fiction_science_fiction_action__adventure", "fiction_science_fiction_general",
+    "fiction_science_fiction_hard_science_fiction", "fiction_science_fiction_space_opera",
+    "hard_science_fiction",
 )
 
 # The keys of a Bible study guide or a catechism, which Open Library also
@@ -97,28 +132,30 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
         ("horror", "Horror", _key("horror", "horror_tales")),
     ]),
     ("romance", "Romance", [
-        (None, None, _key("fiction_romance_general", "love_stories", "romance", "romance_fiction")),
+        # The bare romance key is also the old name of any novel (Heart of
+        # Darkness), and YA editions carry it (Divergent): it counts only
+        # on a book not tagged as a classic or as juvenile fiction.
+        (None, None,
+            f'({_key("fiction_romance_general", "love_stories", "romance_fiction")}'
+            f' OR ({_key("romance")} AND NOT {_key("classic_literature", "juvenile_fiction")}))'),
         ("contemporary", "Contemporary", _key("fiction_romance_contemporary")),
         ("historical", "Historical", _key("fiction_romance_historical_general")),
         ("suspense", "Suspense", _key("fiction_romance_suspense")),
         ("paranormal", "Paranormal", _key("fiction_romance_paranormal_general")),
     ]),
     ("fantasy", "Fantasy", [
-        (None, None, _key(
-            "fantasy", "fantasy_fiction", "fiction_fantasy_epic", "fiction_fantasy_general",
-            "fiction_fantasy_historical", "fiction_fantasy_urban", "fiction_romance_fantasy",
-        )),
+        (None, None,
+            f'({_key("fiction_fantasy_epic", "fiction_fantasy_historical", "fiction_fantasy_urban", "fiction_romance_fantasy")}'
+            f' OR ({_key("fantasy", "fantasy_fiction", "fiction_fantasy_general")} AND NOT {_key(*_SCIENCE_FICTION)}))'),
         ("epic", "Epic", _key("fiction_fantasy_epic")),
         ("urban", "Urban", _key("fiction_fantasy_urban")),
         ("historical", "Historical", _key("fiction_fantasy_historical")),
         ("romance", "Romance", _key("fiction_romance_fantasy")),
     ]),
     ("sci-fi", "Sci-fi", [
-        (None, None, _key(
-            "fiction_science_fiction_action__adventure", "fiction_science_fiction_general",
-            "fiction_science_fiction_hard_science_fiction", "fiction_science_fiction_space_opera",
-            "hard_science_fiction", "science-fiction", "science_fiction",
-        )),
+        (None, None,
+            f'({_key(*_SCIENCE_FICTION)}'
+            f' OR ({_key("science-fiction", "science_fiction")} AND NOT {_key(*_FANTASY)}))'),
         ("space-opera", "Space opera", _key("fiction_science_fiction_space_opera")),
         ("hard-sci-fi", "Hard sci-fi", _key("fiction_science_fiction_hard_science_fiction", "hard_science_fiction")),
     ]),
@@ -161,10 +198,11 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
     ]),
     ("history", "History", [
         # Open Library splits "Stocks -- History" into "Stocks" and "History",
-        # so a business or self-help book carries the bare history key: the
-        # key counts only on a book without the business, finance and
-        # self-help keys. A book about the history of a business topic is
-        # in Business.
+        # so a business or a philosophy book carries the bare history key:
+        # the key counts only on a book without the keys of the other
+        # non-fiction categories (_NOT_HISTORY). A book about the history of
+        # a business topic is in Business. A biography of the Second World
+        # War stays, by World War II.
         (None, None, f'({_key("history")} AND NOT {_key(*_NOT_HISTORY)})'),
         ("ancient", "Ancient", _key("ancient_civilization", "ancient_history")),
         ("archaeology", "Archaeology", _key("antiquities", "archaeology")),
@@ -302,7 +340,7 @@ _INTERESTS: list[tuple[str, str, str, Optional[str]]] = [
 ]
 
 
-_PLAIN_KEYS = re.compile(r'(?<!NOT )subject_key:(\((?:"[^"]*"(?: OR )?)+\)|"[^"]*")')
+_PLAIN_KEYS = re.compile(r'(?<!NOT )(?<!NOT \()subject_key:(\((?:"[^"]*"(?: OR )?)+\)|"[^"]*")')
 
 
 def plain_keys(clause: str) -> list[str]:
@@ -310,19 +348,45 @@ def plain_keys(clause: str) -> list[str]:
     its ``subject_key:"a"`` and ``subject_key:("a" OR "b")`` parts. A key
     that only counts with another (``("biography" AND "history")``) is not
     one: history alone is not a biography. Nor is a key the clause leaves
-    out (``NOT subject_key:"fiction"``)."""
+    out (``NOT subject_key:"fiction"``, ``NOT (subject_key:"fantasy" AND
+    ...)``)."""
     keys: list[str] = []
     for group in _PLAIN_KEYS.findall(clause):
         keys += re.findall(r'"([^"]*)"', group)
     return keys
 
 
+# The categories whose books Fiction leaves out: a crime novel, a fantasy
+# novel or a children's story is in its own category, not in Fiction too.
+_OTHER_GENRES = ("crime-and-thrillers", "romance", "fantasy", "sci-fi", "childrens-books")
+
+# What a row of Fiction leaves out: a book with a key of the other genres'
+# rows, except a classic. A classic often has a wrong genre key from one of
+# its editions ("Romance" on Heart of Darkness, "Juvenile fiction" on Of
+# Mice and Men). Not "juvenile_literature": popular novels carry it, and
+# Children's books takes it only on a book not tagged as fiction.
+NOT_OTHER_GENRES = (
+    "NOT ("
+    + _key(*dict.fromkeys(
+        k
+        for code, _, rows in _CATEGORIES if code in _OTHER_GENRES
+        for _, _, q in rows
+        for k in plain_keys(q)
+        if k != "juvenile_literature"
+    ))
+    + f' AND NOT {_key("classic_literature")})'
+)
+
+
 def _source(category_code: str, sub: Optional[str], row: str) -> str:
     """The clause a row searches: the row itself, in a non-fiction category
     the row without the books tagged as fiction, and in a fiction genre the
-    row without the life stories."""
+    row without the life stories. In Fiction, also without the books of the
+    other fiction genres."""
     if category_code in _NON_FICTION and (category_code, sub) not in _LITERARY_FORMS:
         return f"({row} AND {NOT_FICTION})"
+    if category_code == "fiction":
+        return f"({row} AND {NOT_LIFE_STORY} AND {NOT_OTHER_GENRES})"
     if category_code in _FICTION_GENRES and (category_code, sub) not in _TRUE_STORIES:
         return f"({row} AND {NOT_LIFE_STORY})"
     return row
@@ -332,11 +396,18 @@ def _category(code: str, name: str, rows: list[_Row]) -> dict:
     # The keys come from the rows as the design gives them: the fiction
     # keys a row leaves out do not name the category.
     keys = list(dict.fromkeys(k for _, _, q in rows for k in plain_keys(q)))
+    # Fiction's rows all leave out the same long list of keys: its own
+    # books are its rows together with the list once, else the search's
+    # address is too long for Open Library (414 past 8 KB).
+    if code == "fiction":
+        sources = [_source(code, None, f'({" OR ".join(q for _, _, q in rows)})')]
+    else:
+        sources = [_source(code, sub, q) for sub, _, q in rows]
     return {
         "code": code,
         "presentable_name": name,
         "icon": f"browse-{code}",
-        "sources": [_source(code, sub, q) for sub, _, q in rows],
+        "sources": sources,
         "keys": keys,
         "address": {"category": code},
         "subcategories": [

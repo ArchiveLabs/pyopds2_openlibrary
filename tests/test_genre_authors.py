@@ -77,7 +77,7 @@ class TestGenreAuthorQuery:
     def test_it_asks_for_the_genres_books_as_its_feed_does(self):
         fantasy = openlibrary.featured_genre("fantasy")
         assert openlibrary.genre_author_query(fantasy) == openlibrary.genre_query(fantasy)
-        assert openlibrary.genre_query(fantasy).startswith('((subject_key:("fantasy" OR "fantasy_fiction" OR ')
+        assert openlibrary.genre_query(fantasy).startswith('(((subject_key:("fiction_fantasy_epic" OR ')
         assert openlibrary.genre_query(fantasy).endswith(
             ' -subject:"content_warning:cover" ebook_access:[borrowable TO *]'
         )

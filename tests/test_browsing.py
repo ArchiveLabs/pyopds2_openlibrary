@@ -12,6 +12,7 @@ from pyopds2_openlibrary.browsing import (
     BROWSE_CATEGORIES,
     NOT_FICTION,
     NOT_LIFE_STORY,
+    NOT_OTHER_GENRES,
     READING_INTERESTS,
     category,
     clause_matches,
@@ -29,7 +30,11 @@ class TestTheDesignsLists:
     def test_seventeen_categories_95_subcategories_and_15_hidden_rows(self):
         assert len(BROWSE_CATEGORIES) == 17
         assert sum(len(c["subcategories"]) for c in BROWSE_CATEGORIES) == 95
-        assert sum(len(c["sources"]) - len(c["subcategories"]) for c in BROWSE_CATEGORIES) == 15
+        # Fiction's rows are one clause: its 6 subcategories and 2 hidden rows.
+        others = [c for c in BROWSE_CATEGORIES if c["code"] != "fiction"]
+        assert sum(len(c["sources"]) - len(c["subcategories"]) for c in others) == 13
+        assert len(category("fiction")["subcategories"]) == 6
+        assert category("fiction")["sources"][0].count("subject_key:") == 8 + 3
 
     def test_26_interests_in_the_designs_order(self):
         assert [i["presentable_name"] for i in READING_INTERESTS] == [
@@ -82,7 +87,7 @@ class TestTheDesignsLists:
     def test_the_bare_history_key_counts_only_on_a_book_without_business_keys(self):
         # Open Library splits "Stocks -- History" into "Stocks" and "History".
         row = category("history")["sources"][0]
-        assert row.startswith('((subject_key:"history" AND NOT subject_key:("accounting" OR "business" OR ')
+        assert row.startswith('((subject_key:"history" AND NOT subject_key:("accounting" OR "american_drama" OR ')
         assert clause_matches(row, {"history", "world_war_1939-1945"}, set())
         # Stocks for the Long Run, The Richest Man in Babylon, Diffusion of Innovations.
         assert not clause_matches(row, {"history", "stocks", "finance", "business"}, set())
@@ -93,6 +98,35 @@ class TestTheDesignsLists:
         keys = category("history")["keys"]
         assert "history" in keys
         assert "business" not in keys and "finance" not in keys
+        assert "philosophy" not in keys and "biography" not in keys
+
+    def test_the_bare_history_key_counts_only_on_a_book_without_the_keys_of_another_category(self):
+        # "Philosophy -- History", "Chemistry -- History": in their own categories.
+        row = category("history")["sources"][0]
+        assert clause_matches(row, {"history"}, set())
+        # Nicomachean Ethics, The Disappearing Spoon, Dream City.
+        assert not clause_matches(row, {"history", "philosophy", "ethics"}, set())
+        assert not clause_matches(row, {"history", "chemistry"}, set())
+        assert not clause_matches(row, {"history", "architecture"}, set())
+        # Che, a biography; Maserati, a children's book.
+        assert not clause_matches(row, {"history", "biography"}, set())
+        assert not clause_matches(row, {"history", "juvenile_literature"}, set())
+        # A war memoir is history.
+        assert clause_matches(row, {"history", "personal_narratives"}, set())
+
+    def test_history_leaves_out_every_key_of_the_other_non_fiction_categories(self):
+        from pyopds2_openlibrary.browsing import _NOT_HISTORY
+
+        for code in ("philosophy-and-religion", "arts", "health-and-self-help", "business", "science-and-learning"):
+            # Not "textbooks", which counts only with "Business": a history
+            # textbook is a history book.
+            assert set(category(code)["keys"]) - {"textbooks"} <= set(_NOT_HISTORY), code
+
+    def test_a_biography_of_the_second_world_war_stays_in_history(self):
+        # Het Achterhuis.
+        keys = {"biography", "history", "world_war_1939-1945"}
+        assert not clause_matches(category("history")["sources"][0], keys, set())
+        assert any(clause_matches(s, keys, set()) for s in category("history")["sources"])
 
     def test_education_leaves_out_bible_study_guides_and_catechisms(self):
         # "Bible -- Study and teaching -- Textbooks".
@@ -170,16 +204,23 @@ class TestNonFiction:
             assert not any(NOT_FICTION in s for s in category(code)["sources"]), code
 
     def test_NOT_LIFE_STORY(self):
-        assert NOT_LIFE_STORY == 'NOT subject_key:("personal_narratives" OR "autobiography")'
+        assert NOT_LIFE_STORY == 'NOT subject_key:("personal_narratives" OR "autobiography" OR "true_crime")'
+
+    def test_a_true_crime_book_is_not_a_romance(self):
+        # In Cold Blood has "Romance" from one of its editions.
+        keys = {"fiction", "murder", "romance", "true_crime"}
+        assert not any(clause_matches(s, keys, set()) for s in category("romance")["sources"])
+        assert any(clause_matches(s, keys, set()) for s in category("crime-and-thrillers")["sources"])
 
     def test_every_row_of_a_fiction_genre_leaves_out_the_life_stories_but_true_crime(self):
-        for code in ("crime-and-thrillers", "romance", "fantasy", "sci-fi", "fiction"):
+        for code in ("crime-and-thrillers", "romance", "fantasy", "sci-fi"):
             for s in category(code)["sources"]:
                 if s == 'subject_key:"true_crime"':
                     continue
                 assert s.endswith(f" AND {NOT_LIFE_STORY})"), (code, s)
+        assert category("fiction")["sources"][0].endswith(f" AND {NOT_LIFE_STORY} AND {NOT_OTHER_GENRES})")
         assert subcategory("crime-and-thrillers", "true-crime")["sources"] == ['subject_key:"true_crime"']
-        assert subcategory("fiction", "adventure")["sources"][0].endswith(f" AND {NOT_LIFE_STORY})")
+        assert subcategory("fiction", "adventure")["sources"][0].endswith(f" AND {NOT_LIFE_STORY} AND {NOT_OTHER_GENRES})")
 
     def test_classics_childrens_books_humor_and_non_fiction_keep_the_life_stories(self):
         for c in BROWSE_CATEGORIES:
@@ -204,8 +245,8 @@ class TestNonFiction:
     def test_the_whole_query_still_takes_the_readers_languages(self):
         with patch.object(openlibrary, "fetch_languages_map", return_value={"eng": "en", "fre": "fr"}):
             query = openlibrary.genre_author_query(category("history"), "en,fr")
-        assert query.startswith('(((subject_key:"history" AND NOT subject_key:("accounting" OR ')
-        assert f'"success_in_business")) AND {NOT_FICTION}) OR ' in query
+        assert query.startswith('(((subject_key:"history" AND NOT subject_key:("accounting" OR "american_drama" OR ')
+        assert f'"theology")) AND {NOT_FICTION}) OR ' in query
         assert query.endswith(" language:(eng OR fre)")
 
 
@@ -247,7 +288,8 @@ class TestQueries:
     def test_a_category_is_any_of_its_rows_hidden_ones_included(self):
         query = openlibrary.genre_query(category("romance"))
         assert query.startswith(
-            '((subject_key:("fiction_romance_general" OR "love_stories" OR "romance" OR "romance_fiction")'
+            '(((subject_key:("fiction_romance_general" OR "love_stories" OR "romance_fiction")'
+            ' OR (subject_key:"romance" AND NOT subject_key:("classic_literature" OR "juvenile_fiction")))'
             f' AND {NOT_LIFE_STORY}) OR '
         )
         assert f'(subject_key:"fiction_romance_paranormal_general" AND {NOT_LIFE_STORY}))' in query
@@ -264,6 +306,69 @@ class TestQueries:
 
     def test_the_plain_keys_leave_out_a_key_after_not(self):
         assert plain_keys(f'(subject_key:"drama" AND {NOT_FICTION})') == ["drama"]
+        assert plain_keys(f'(subject_key:"short_stories" AND {NOT_OTHER_GENRES})') == ["short_stories"]
+
+    def test_a_category_query_fits_in_an_address_open_library_takes(self):
+        # Open Library answers 414 past 8 KB.
+        from urllib.parse import quote_plus
+
+        for c in BROWSE_CATEGORIES:
+            for target in [c] + c["subcategories"]:
+                assert len(quote_plus(openlibrary.genre_query(target))) < 6000, target["presentable_name"]
+
+
+class TestFictionGenres:
+    def test_fiction_leaves_out_the_other_fiction_genres_and_childrens_books(self):
+        whole = category("fiction")["sources"][0]
+        literary = subcategory("fiction", "literary")["sources"][0]
+        for row in (whole, literary):
+            assert clause_matches(row, {"fiction", "literary_fiction"}, set())
+            # Sleeping Murder, Ringworld, Anansi Boys, The Lucky One, Flipped.
+            for genre in ("detective_and_mystery_stories", "science_fiction", "fantasy", "love_stories", "juvenile_fiction"):
+                assert not clause_matches(row, {"fiction", "literary_fiction", genre}, set()), genre
+
+    def test_fiction_keeps_a_classic_with_a_wrong_genre_key(self):
+        # Of Mice and Men has "Juvenile fiction", Heart of Darkness "Romance".
+        row = subcategory("fiction", "historical")["sources"][0]
+        assert clause_matches(row, {"fiction", "historical_fiction", "juvenile_fiction", "classic_literature"}, set())
+        assert clause_matches(category("fiction")["sources"][0], {"fiction", "romance", "classic_literature"}, set())
+
+    def test_fiction_keeps_a_popular_novel_with_juvenile_literature(self):
+        # Gravity's Rainbow.
+        assert clause_matches(category("fiction")["sources"][0], {"fiction", "juvenile_literature"}, set())
+
+    def test_the_genre_keys_fiction_leaves_out_do_not_name_it(self):
+        assert "fantasy" not in category("fiction")["keys"]
+        assert "juvenile_fiction" not in category("fiction")["keys"]
+
+    def test_romance_takes_the_bare_romance_key_only_on_an_adult_novel_not_a_classic(self):
+        [row] = [s for s in category("romance")["sources"] if '"romance"' in s]
+        # Fifty Shades Freed.
+        assert clause_matches(row, {"fiction", "romance"}, set())
+        # Heart of Darkness, Divergent.
+        assert not clause_matches(row, {"fiction", "romance", "classic_literature"}, set())
+        assert not clause_matches(row, {"fiction", "romance", "juvenile_fiction"}, set())
+        # The Age of Innocence is a love story.
+        assert clause_matches(row, {"fiction", "love_stories", "romance", "classic_literature"}, set())
+
+    def test_a_fantasy_novel_with_a_general_science_fiction_key_is_not_sci_fi(self):
+        sci_fi, fantasy = category("sci-fi")["sources"], category("fantasy")["sources"]
+        # The Amber Spyglass, Small Gods.
+        keys = {"fiction", "fantasy", "fantasy_fiction", "science_fiction"}
+        assert not any(clause_matches(s, keys, set()) for s in sci_fi)
+        assert any(clause_matches(s, keys, set()) for s in fantasy)
+        # Ringworld.
+        assert any(clause_matches(s, {"fiction", "science_fiction"}, set()) for s in sci_fi)
+
+    def test_a_science_fiction_novel_with_a_general_fantasy_key_is_not_fantasy(self):
+        sci_fi, fantasy = category("sci-fi")["sources"], category("fantasy")["sources"]
+        # The War of the Worlds, The Hitchhiker's Guide.
+        keys = {"fiction", "fiction_fantasy_general", "fiction_science_fiction_general", "science_fiction"}
+        assert not any(clause_matches(s, keys, set()) for s in fantasy)
+        assert any(clause_matches(s, keys, set()) for s in sci_fi)
+        # An epic fantasy with a science fiction key stays: The Eye of the World.
+        keys = {"fantasy", "fiction_fantasy_epic", "fiction_science_fiction_general"}
+        assert any(clause_matches(s, keys, set()) for s in fantasy)
 
 
 class TestBrowseTarget:
