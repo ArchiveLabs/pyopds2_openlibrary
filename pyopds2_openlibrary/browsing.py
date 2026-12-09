@@ -110,6 +110,11 @@ _NOT_EDUCATION = (
     "jewish_religious_education", "religions", "religious_education", "theology",
 )
 
+# The keys of a cookbook: the Cooking row's. Open Library splits "Food
+# conservation -- Law" into two subjects, so a cookbook carries the bare law
+# key (Joy of Cooking).
+_COOKING = ("cookbooks", "cookery", "cooking", "recipes")
+
 
 def _key(*keys: str) -> str:
     """``subject_key:"a"`` for one key, ``subject_key:("a" OR "b")`` for more."""
@@ -256,7 +261,7 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
         ("parenting", "Parenting", _key("parenting")),
     ]),
     ("food-and-lifestyle", "Food and lifestyle", [
-        ("cooking", "Cooking", _key("cookbooks", "cookery", "cooking", "recipes")),
+        ("cooking", "Cooking", _key(*_COOKING)),
         ("travel", "Travel", _key("description_and_travel", "travel")),
         ("hobbies", "Hobbies", _key("handicraft", "hobbies")),
         ("gardening", "Gardening", _key("gardening")),
@@ -275,7 +280,9 @@ _CATEGORIES: list[tuple[str, str, list[_Row]]] = [
     ]),
     ("politics-and-law", "Politics and law", [
         ("politics", "Politics", _key("political_science")),
-        ("law", "Law", _key("law")),
+        # A cookbook carries the bare law key too: the key counts only on a
+        # book without the cooking keys.
+        ("law", "Law", f'({_key("law")} AND NOT {_key(*_COOKING)})'),
         ("foreign-affairs", "Foreign affairs", _key("international_relations")),
         (None, None, _key("economic_policy")),
     ]),

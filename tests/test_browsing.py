@@ -150,6 +150,20 @@ class TestTheDesignsLists:
         assert "language_and_languages" in keys and "foreign_language_study" in keys
         assert "theology" not in keys and "bible" not in keys
 
+    def test_law_leaves_out_cookbooks(self):
+        # Joy of Cooking: "Food conservation -- Law".
+        row = subcategory("politics-and-law", "law")["sources"][0]
+        assert clause_matches(row, {"law", "criminal_law"}, set())
+        assert not clause_matches(row, {"law", "cookbook", "cooking", "food_conservation"}, set())
+        assert not any(
+            clause_matches(s, {"law", "cookbook", "cooking"}, set()) for s in reading_interest("politics")["sources"]
+        )
+
+    def test_the_cooking_keys_law_leaves_out_do_not_name_the_category(self):
+        keys = category("politics-and-law")["keys"]
+        assert "law" in keys
+        assert "cooking" not in keys and "cookery" not in keys
+
     def test_the_politics_chip_is_political_science_alone(self):
         assert subcategory("politics-and-law", "politics")["sources"] == [
             f'(subject_key:"political_science" AND {NOT_FICTION})',
