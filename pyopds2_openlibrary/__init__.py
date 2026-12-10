@@ -2166,7 +2166,8 @@ def apply_loan_states(response: DataProvider.SearchResponse, states: dict[str, O
 def search_response_data(response: DataProvider.SearchResponse) -> dict:
     """*response* as plain data a cache can keep: what ``search`` answered,
     with the fields of each record that are not Solr's (the request it was
-    found for, the editions its card lists, where the search found it)."""
+    found for, the editions its card lists or whether they could not be
+    composed, where the search found it)."""
     return {
         "query": response.query,
         "limit": response.limit,
@@ -2187,6 +2188,9 @@ def search_response_data(response: DataProvider.SearchResponse) -> dict:
                     [e.model_dump(exclude_none=True) for e in record.listed_editions]
                     if record.listed_editions is not None else None
                 ),
+                # Read back, a card that lost it would list the one edition
+                # its search surfaced as all its work has.
+                "surfaced": record.editions_surfaced,
             }
             for record in response.records
         ],
@@ -2202,6 +2206,7 @@ def search_response_of(data: dict) -> DataProvider.SearchResponse:
         record.request_media_type = kept.get("media_type")
         record.request_provider = kept.get("provider")
         record.request_position = kept.get("position")
+        record.editions_surfaced = bool(kept.get("surfaced"))
         if kept.get("listed") is not None:
             record.listed_editions = [
                 OpenLibraryDataRecord.EditionDoc.model_validate(e) for e in kept["listed"]

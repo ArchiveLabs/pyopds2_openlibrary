@@ -93,6 +93,25 @@ class TestKeptAsData:
         assert record.request_provider == "standard_ebooks"
         assert record.request_position == 0
 
+    def test_a_card_whose_editions_failed_still_says_so(self):
+        response = _search([_doc("OL1W", _loan("OL1M", "one"))], language="en")
+        response.records[0].listed_editions = None
+        response.records[0].editions_surfaced = True
+        back = openlibrary.search_response_of(openlibrary.search_response_data(response))
+        assert back.records[0].editions_surfaced
+        assert _feed(back) == _feed(response)
+        self_link = next(
+            link for link in _feed(back)["publications"][0]["links"] if link["rel"] == "self"
+        )
+        assert self_link["properties"] == {"editions": openlibrary.EDITIONS_SURFACED}
+
+    def test_an_entry_kept_before_the_mark_reads_as_composed(self):
+        response = _search([_doc("OL1W", _loan("OL1M", "one"))], language="en")
+        data = openlibrary.search_response_data(response)
+        for record in data["records"]:
+            del record["surfaced"]
+        assert not openlibrary.search_response_of(data).records[0].editions_surfaced
+
     def test_the_pagination_keeps_every_parameter(self):
         response = _search([_doc("OL1W", _loan("OL1M", "one"))], language="en", title="A shelf")
         back = openlibrary.search_response_of(openlibrary.search_response_data(response))
